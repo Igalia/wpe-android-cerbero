@@ -187,6 +187,11 @@ class Recipe(recipe.Recipe):
         if pgo_flags:
             self.append_env('CFLAGS', pgo_flags)
             self.append_env('CXXFLAGS', pgo_flags)
+        # Compiler flags for one architecture, e.g. WPEWEBKIT_CFLAGS_ARM64=-mno-outline-atomics.
+        cflags = os.environ.get(f'WPEWEBKIT_CFLAGS_{arch_suffix}')
+        if cflags:
+            self.append_env('CFLAGS', cflags)
+            self.append_env('CXXFLAGS', cflags)
 
     async def configure(self):
         await super().configure()
