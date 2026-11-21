@@ -156,3 +156,10 @@ class Recipe(recipe.Recipe):
         else:
             self.append_env('LDFLAGS', '-lrt')
             self.configure_options += (' -DCMAKE_SYSTEM_PROCESSOR=' + self.config.target_arch).split()
+
+        # Optional optimizations, chosen with environment variables. Cerbero does not notice when
+        # they change: rebuild with `buildone wpewebkit`.
+        # WPEWEBKIT_LTO=thin (or full): link-time optimization.
+        lto = os.environ.get('WPEWEBKIT_LTO')
+        if lto:
+            self.configure_options += [f'-DLTO_MODE={lto}']
