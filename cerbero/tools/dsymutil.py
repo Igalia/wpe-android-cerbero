@@ -18,6 +18,18 @@ def is_macho_file(fp: Path) -> bool:
     return filedesc.startswith('Mach-O') and 'dSYM companion' not in filedesc
 
 
+@functools.lru_cache()
+def is_elf_file(fp: Path) -> bool:
+    filedesc = shell.check_output(['file', '-bh', fp.resolve().as_posix()])
+    return filedesc.startswith('ELF ')
+
+
+@functools.lru_cache()
+def is_ar_archive(fp: Path) -> bool:
+    filedesc = shell.check_output(['file', '-bh', fp.resolve().as_posix()])
+    return filedesc.startswith('current ar archive')
+
+
 def symbolicable_files(files_list, prefix, target_platform: Platform):
     @functools.lru_cache()
     def can_be_symbolicable(fp: str):
@@ -34,11 +46,6 @@ def symbolicable_files(files_list, prefix, target_platform: Platform):
     @functools.lru_cache()
     def is_windows_executable(fp: Path) -> bool:
         return fp.suffix in ['.pyd', '.dll', '.exe']
-
-    @functools.lru_cache()
-    def is_elf_file(fp: Path) -> bool:
-        filedesc = shell.check_output(['file', '-bh', fp.resolve().as_posix()])
-        return filedesc.startswith('ELF ')
 
     files = []
     for f in files_list:
