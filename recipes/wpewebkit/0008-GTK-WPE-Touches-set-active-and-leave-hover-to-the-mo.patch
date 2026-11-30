@@ -1,0 +1,593 @@
+From befab5e22912f1ac3a9d1b8a7ae6c28562e583cd Mon Sep 17 00:00:00 2001
+From: "Juan J. Sanchez" <jjsanchez@igalia.com>
+Date: Mon, 30 Nov 2026 17:24:40 +0100
+Subject: [PATCH] [GTK][WPE] Touches set :active, and leave :hover to the mouse
+ Need the bug URL (OOPS!).
+
+Reviewed by NOBODY (OOPS!).
+
+Before this change, on a page that listens to touches, a touch set
+:hover and :active on what it touched, and its release unset both for
+the whole document. A menu that :hover opens shows after a tap, since
+the mouse events made from the tap hover what was tapped, but a tap on
+one of its items closed it at the release, before the click of that
+tap, which went to what was under the menu. A pointer that hovers as a
+mouse and presses with touches, such as the ray of a headset, missed
+every such item.
+
+With this change, touches change only :active, and :hover follows the
+mouse: a real one, or the mouse events made from a tap. The end of a
+touch unsets :active in the document where the touch started and in
+each document above it, since unsetting :hover is what unset the
+documents of frames. What a tap hovers stays hovered until the mouse
+moves or another tap comes, and a touch drag does not hover what it
+starts on.
+
+frame-hover-update.html tested the :hover that touches set in frames;
+touch-active-in-frame.html replaces it for :active.
+
+Tests: fast/events/touch/tap-hover-menu-item.html
+       fast/events/touch/touch-active-in-frame.html
+       fast/events/touch/touch-sets-active-not-hover.html
+
+* LayoutTests/fast/events/touch/frame-hover-update-expected.txt: Removed.
+* LayoutTests/fast/events/touch/frame-hover-update.html: Removed.
+* LayoutTests/fast/events/touch/tap-hover-menu-item-expected.txt: Added.
+* LayoutTests/fast/events/touch/tap-hover-menu-item.html: Added.
+* LayoutTests/fast/events/touch/touch-active-in-frame-expected.txt: Added.
+* LayoutTests/fast/events/touch/touch-active-in-frame.html: Added.
+* LayoutTests/fast/events/touch/touch-sets-active-not-hover-expected.txt: Added.
+* LayoutTests/fast/events/touch/touch-sets-active-not-hover.html: Added.
+* LayoutTests/platform/glib/TestExpectations:
+* LayoutTests/platform/wpe/TestExpectations:
+* Source/WebCore/dom/Document.cpp:
+(WebCore::Document::updateHoverActiveState):
+* Source/WebCore/page/EventHandler.cpp:
+(WebCore::EventHandler::handleTouchEvent):
+* Source/WebCore/rendering/HitTestRequest.h:
+(WebCore::HitTestRequest::touchRelease const): Deleted.
+---
+ .../touch/frame-hover-update-expected.txt     |  21 ----
+ .../fast/events/touch/frame-hover-update.html | 103 ------------------
+ .../touch/tap-hover-menu-item-expected.txt    |  12 ++
+ .../events/touch/tap-hover-menu-item.html     |  66 +++++++++++
+ .../touch/touch-active-in-frame-expected.txt  |  12 ++
+ .../events/touch/touch-active-in-frame.html   |  73 +++++++++++++
+ .../touch-sets-active-not-hover-expected.txt  |  10 ++
+ .../touch/touch-sets-active-not-hover.html    |  58 ++++++++++
+ LayoutTests/platform/glib/TestExpectations    |   1 -
+ LayoutTests/platform/wpe/TestExpectations     |   1 -
+ Source/WebCore/dom/Document.cpp               |  17 ++-
+ Source/WebCore/page/EventHandler.cpp          |  12 +-
+ Source/WebCore/rendering/HitTestRequest.h     |   1 -
+ 13 files changed, 248 insertions(+), 139 deletions(-)
+ delete mode 100644 LayoutTests/fast/events/touch/frame-hover-update-expected.txt
+ delete mode 100644 LayoutTests/fast/events/touch/frame-hover-update.html
+ create mode 100644 LayoutTests/fast/events/touch/tap-hover-menu-item-expected.txt
+ create mode 100644 LayoutTests/fast/events/touch/tap-hover-menu-item.html
+ create mode 100644 LayoutTests/fast/events/touch/touch-active-in-frame-expected.txt
+ create mode 100644 LayoutTests/fast/events/touch/touch-active-in-frame.html
+ create mode 100644 LayoutTests/fast/events/touch/touch-sets-active-not-hover-expected.txt
+ create mode 100644 LayoutTests/fast/events/touch/touch-sets-active-not-hover.html
+
+diff --git a/LayoutTests/fast/events/touch/frame-hover-update-expected.txt b/LayoutTests/fast/events/touch/frame-hover-update-expected.txt
+deleted file mode 100644
+index 59903d71ae..0000000000
+--- a/LayoutTests/fast/events/touch/frame-hover-update-expected.txt
++++ /dev/null
+@@ -1,21 +0,0 @@
+-PASS [object HTMLDocument] is non-null.
+-PASS [object HTMLDocument] is non-null.
+-PASS hoveredTop.length is 1
+-PASS hoveredIframe1.length is 1
+-PASS hoveredIframe2.length is 0
+-PASS hoveredTop.length is 1
+-PASS hoveredIframe1.length is 0
+-PASS hoveredIframe2.length is 1
+-PASS hoveredTop.length is 0
+-PASS hoveredIframe1.length is 0
+-PASS hoveredIframe2.length is 0
+-PASS hoveredTop.length is 1
+-PASS hoveredIframe1.length is 0
+-PASS hoveredIframe2.length is 0
+-PASS hoveredTop.length is 1
+-PASS hoveredIframe1.length is 0
+-PASS hoveredIframe2.length is 0
+-PASS successfullyParsed is true
+-
+-TEST COMPLETE
+-
+diff --git a/LayoutTests/fast/events/touch/frame-hover-update.html b/LayoutTests/fast/events/touch/frame-hover-update.html
+deleted file mode 100644
+index 2db9a29440..0000000000
+--- a/LayoutTests/fast/events/touch/frame-hover-update.html
++++ /dev/null
+@@ -1,103 +0,0 @@
+-<!DOCTYPE html>
+-<html>
+-<head>
+-    <title>Test that hover is unset in inner documents</title>
+-    <style>
+-        #sandbox {
+-            position: absolute;
+-            top: 0px;
+-            left: 0px;
+-            width: 300px;
+-            height: 100px;
+-        }
+-        #iframe1 {
+-            left: 0px;
+-            top: 0px;
+-            width: 100px;
+-            height: 100px;
+-            border: none;
+-        }
+-        #iframe2 {
+-            left: 100px;
+-            top: 0px;
+-            width: 100px;
+-            height: 100px;
+-            border: none;
+-        }
+-    </style>
+-    <script src="../../../resources/js-test.js"></script>
+-</head>
+-<body>
+-    <div id='sandbox'>
+-        <iframe id="iframe1" src="data:text/html,<body>iframe1</body>"></iframe>
+-        <iframe id="iframe2" src="data:text/html,<body>iframe2</body>"></iframe>
+-    </div>
+-
+-    <script>
+-        window.jsTestIsAsync = true;
+-
+-        async function runTest() {
+-            if (window.testRunner) {
+-                var idoc1 = document.getElementById('iframe1').contentDocument;
+-                var idoc2 = document.getElementById('iframe2').contentDocument;
+-                shouldBeNonNull(idoc1);
+-                shouldBeNonNull(idoc2);
+-                eventSender.clearTouchPoints();
+-
+-                eventSender.addTouchPoint(50, 50);
+-                await eventSender.asyncTouchStart();
+-                hoveredTop = document.querySelectorAll('iframe:hover');
+-                hoveredIframe1 = idoc1.querySelectorAll('body:hover');
+-                hoveredIframe2 = idoc2.querySelectorAll('body:hover');
+-                shouldBe('hoveredTop.length', '1');
+-                shouldBe('hoveredIframe1.length', '1');
+-                shouldBe('hoveredIframe2.length', '0');
+-                eventSender.releaseTouchPoint(0);
+-                await eventSender.asyncTouchEnd();
+-
+-                eventSender.addTouchPoint(150, 50);
+-                await eventSender.asyncTouchStart();
+-                hoveredTop = document.querySelectorAll('iframe:hover');
+-                hoveredIframe1 = idoc1.querySelectorAll('body:hover');
+-                hoveredIframe2 = idoc2.querySelectorAll('body:hover');
+-                shouldBe('hoveredTop.length', '1');
+-                shouldBe('hoveredIframe1.length', '0');
+-                shouldBe('hoveredIframe2.length', '1');
+-                eventSender.releaseTouchPoint(0);
+-                await eventSender.asyncTouchCancel();
+-
+-                eventSender.addTouchPoint(250, 50);
+-                await eventSender.asyncTouchStart();
+-                hoveredTop = document.querySelectorAll('iframe:hover');
+-                hoveredIframe1 = idoc1.querySelectorAll('body:hover');
+-                hoveredIframe2 = idoc2.querySelectorAll('body:hover');
+-                shouldBe('hoveredTop.length', '0');
+-                shouldBe('hoveredIframe1.length', '0');
+-                shouldBe('hoveredIframe2.length', '0');
+-                eventSender.addTouchPoint(150, 50);
+-                await eventSender.asyncTouchMove();
+-                hoveredTop = document.querySelectorAll('#sandbox:hover');
+-                hoveredIframe1 = idoc1.querySelectorAll('body:hover');
+-                hoveredIframe2 = idoc2.querySelectorAll('body:hover');
+-                shouldBe('hoveredTop.length', '1');
+-                shouldBe('hoveredIframe1.length', '0');
+-                shouldBe('hoveredIframe2.length', '0');
+-                eventSender.releaseTouchPoint(0);
+-                await eventSender.asyncTouchMove();
+-                hoveredTop = document.querySelectorAll('#sandbox:hover');
+-                hoveredIframe1 = idoc1.querySelectorAll('body:hover');
+-                hoveredIframe2 = idoc2.querySelectorAll('body:hover');
+-                shouldBe('hoveredTop.length', '1');
+-                shouldBe('hoveredIframe1.length', '0');
+-                shouldBe('hoveredIframe2.length', '0');
+-                eventSender.releaseTouchPoint(0);
+-                await eventSender.asyncTouchEnd();
+-            }
+-        }
+-        onload = async () => {
+-            await runTest();
+-            finishJSTest();
+-        };
+-    </script>
+-</body>
+-</html>
+diff --git a/LayoutTests/fast/events/touch/tap-hover-menu-item-expected.txt b/LayoutTests/fast/events/touch/tap-hover-menu-item-expected.txt
+new file mode 100644
+index 0000000000..6f240e18b7
+--- /dev/null
++++ b/LayoutTests/fast/events/touch/tap-hover-menu-item-expected.txt
+@@ -0,0 +1,12 @@
++Tests that a tap on an item of a menu that :hover shows clicks the item, on a page that listens to touches. The tap on the host shows the menu, and the touch of the tap on the item must not unset :hover, which would hide the menu before the click of that tap.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS getComputedStyle(menu).display is "block"
++PASS clicked.join(' ') is "host menu"
++PASS getComputedStyle(menu).display is "block"
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/fast/events/touch/tap-hover-menu-item.html b/LayoutTests/fast/events/touch/tap-hover-menu-item.html
+new file mode 100644
+index 0000000000..12871b8dcc
+--- /dev/null
++++ b/LayoutTests/fast/events/touch/tap-hover-menu-item.html
+@@ -0,0 +1,66 @@
++<!DOCTYPE html>
++<html>
++<head>
++<script src="../../../resources/js-test.js"></script>
++<script src="../../../resources/ui-helper.js"></script>
++<style>
++#below, #host, #menu {
++    position: absolute;
++    left: 0;
++    width: 200px;
++    height: 50px;
++}
++#below {
++    top: 50px;
++}
++#host {
++    top: 0;
++}
++#menu {
++    display: none;
++    top: 50px;
++}
++#host:hover > #menu {
++    display: block;
++}
++</style>
++</head>
++<body>
++<div id="below"></div>
++<div id="host"><div id="menu"></div></div>
++<div id="console"></div>
++<script>
++description("Tests that a tap on an item of a menu that :hover shows clicks the item, on a page that listens to touches. The tap on the host shows the menu, and the touch of the tap on the item must not unset :hover, which would hide the menu before the click of that tap.");
++window.jsTestIsAsync = true;
++
++let clicked = [];
++
++async function tap(x, y)
++{
++    const click = new Promise(resolve => document.addEventListener("click", resolve, { once: true }));
++    eventSender.clearTouchPoints();
++    eventSender.addTouchPoint(x, y);
++    await eventSender.asyncTouchStart();
++    eventSender.releaseTouchPoint(0);
++    await eventSender.asyncTouchEnd();
++    const event = await click;
++    clicked.push(event.target.id);
++}
++
++addEventListener("load", async () => {
++    // Touches reach only pages that listen to them, while the mouse events of a tap reach every page.
++    document.addEventListener("touchstart", () => { });
++    await UIHelper.renderingUpdate();
++
++    await tap(100, 25);
++    shouldBeEqualToString("getComputedStyle(menu).display", "block");
++
++    await tap(100, 75);
++    shouldBeEqualToString("clicked.join(' ')", "host menu");
++    shouldBeEqualToString("getComputedStyle(menu).display", "block");
++
++    finishJSTest();
++});
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/fast/events/touch/touch-active-in-frame-expected.txt b/LayoutTests/fast/events/touch/touch-active-in-frame-expected.txt
+new file mode 100644
+index 0000000000..c99c413c90
+--- /dev/null
++++ b/LayoutTests/fast/events/touch/touch-active-in-frame-expected.txt
+@@ -0,0 +1,12 @@
++
++Tests that the end of a touch in a frame whose document does not listen to touches unsets :active in the frame, also when the mouse moved out of the frame during the touch. A second touch, outside the frame, reads the state.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS state is "frame active false, inner active false, target active true"
++PASS state is "frame active false, inner active false, target active true"
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/fast/events/touch/touch-active-in-frame.html b/LayoutTests/fast/events/touch/touch-active-in-frame.html
+new file mode 100644
+index 0000000000..55bd600409
+--- /dev/null
++++ b/LayoutTests/fast/events/touch/touch-active-in-frame.html
+@@ -0,0 +1,73 @@
++<!DOCTYPE html>
++<html>
++<head>
++<script src="../../../resources/js-test.js"></script>
++<script src="../../../resources/ui-helper.js"></script>
++<style>
++#frame, #target {
++    position: absolute;
++    left: 50px;
++    width: 200px;
++    height: 100px;
++    border: none;
++}
++#frame {
++    top: 50px;
++}
++#target {
++    top: 200px;
++}
++</style>
++</head>
++<body>
++<iframe id="frame" srcdoc="<body style='margin: 0'><div id='inner' style='width: 200px; height: 100px'></div></body>"></iframe>
++<div id="target"></div>
++<div id="console"></div>
++<script>
++description("Tests that the end of a touch in a frame whose document does not listen to touches unsets :active in the frame, also when the mouse moved out of the frame during the touch. A second touch, outside the frame, reads the state.");
++window.jsTestIsAsync = true;
++
++let state;
++
++// Touches the frame, moves the mouse below the target during the touch if asked, and ends the touch. Then a touch on
++// the target reads the state.
++async function touchFrame(moveMouse)
++{
++    const inner = frame.contentDocument.getElementById("inner");
++    const touched = new Promise(resolve => target.addEventListener("touchstart", () => {
++        state = `frame active ${frame.matches(":active")}, inner active ${inner.matches(":active")}, target active ${target.matches(":active")}`;
++        resolve();
++    }, { once: true }));
++
++    eventSender.clearTouchPoints();
++    eventSender.addTouchPoint(150, 100);
++    await eventSender.asyncTouchStart();
++    if (moveMouse)
++        eventSender.mouseMoveTo(150, 350);
++    eventSender.cancelTouchPoint(0);
++    await eventSender.asyncTouchCancel();
++
++    eventSender.clearTouchPoints();
++    eventSender.addTouchPoint(150, 250);
++    await eventSender.asyncTouchStart();
++    await touched;
++    eventSender.cancelTouchPoint(0);
++    await eventSender.asyncTouchCancel();
++}
++
++addEventListener("load", async () => {
++    // Touches reach only pages that listen to them, also over the frame.
++    document.addEventListener("touchstart", () => { });
++    await UIHelper.renderingUpdate();
++
++    await touchFrame(false);
++    shouldBeEqualToString("state", "frame active false, inner active false, target active true");
++
++    await touchFrame(true);
++    shouldBeEqualToString("state", "frame active false, inner active false, target active true");
++
++    finishJSTest();
++});
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/fast/events/touch/touch-sets-active-not-hover-expected.txt b/LayoutTests/fast/events/touch/touch-sets-active-not-hover-expected.txt
+new file mode 100644
+index 0000000000..1ad26edbea
+--- /dev/null
++++ b/LayoutTests/fast/events/touch/touch-sets-active-not-hover-expected.txt
+@@ -0,0 +1,10 @@
++Tests that a touch sets :active on what it touches and leaves :hover alone, also while it moves to another element, and that its end unsets :active.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS states.join('; ') is "touchstart: active true, hover false; touchmove: active true, hover false; touchcancel: active false, hover false"
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/fast/events/touch/touch-sets-active-not-hover.html b/LayoutTests/fast/events/touch/touch-sets-active-not-hover.html
+new file mode 100644
+index 0000000000..10e429cf2a
+--- /dev/null
++++ b/LayoutTests/fast/events/touch/touch-sets-active-not-hover.html
+@@ -0,0 +1,58 @@
++<!DOCTYPE html>
++<html>
++<head>
++<script src="../../../resources/js-test.js"></script>
++<script src="../../../resources/ui-helper.js"></script>
++<style>
++#target, #other {
++    position: absolute;
++    left: 50px;
++    width: 200px;
++    height: 100px;
++}
++#target {
++    top: 50px;
++}
++#other {
++    top: 150px;
++}
++</style>
++</head>
++<body>
++<div id="target"></div>
++<div id="other"></div>
++<div id="console"></div>
++<script>
++description("Tests that a touch sets :active on what it touches and leaves :hover alone, also while it moves to another element, and that its end unsets :active.");
++window.jsTestIsAsync = true;
++
++let states = [];
++
++function record(event)
++{
++    const hovered = target.matches(":hover") || other.matches(":hover");
++    states.push(`${event.type}: active ${target.matches(":active")}, hover ${hovered}`);
++}
++
++addEventListener("load", async () => {
++    for (const type of ["touchstart", "touchmove", "touchcancel"])
++        target.addEventListener(type, record);
++    const cancelled = new Promise(resolve => target.addEventListener("touchcancel", resolve));
++
++    await UIHelper.renderingUpdate();
++
++    eventSender.clearTouchPoints();
++    eventSender.addTouchPoint(150, 100);
++    await eventSender.asyncTouchStart();
++    eventSender.updateTouchPoint(0, 150, 200);
++    await eventSender.asyncTouchMove();
++    eventSender.cancelTouchPoint(0);
++    await eventSender.asyncTouchCancel();
++    await cancelled;
++
++    shouldBeEqualToString("states.join('; ')", "touchstart: active true, hover false; touchmove: active true, hover false; touchcancel: active false, hover false");
++    finishJSTest();
++});
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/platform/glib/TestExpectations b/LayoutTests/platform/glib/TestExpectations
+index 5f9a5a6432..3147ec1c09 100644
+--- a/LayoutTests/platform/glib/TestExpectations
++++ b/LayoutTests/platform/glib/TestExpectations
+@@ -4451,7 +4451,6 @@ webkit.org/b/277255 fast/forms/datalist/datalist-searchinput-appearance.html [ F
+ webkit.org/b/278719 fast/events/touch/document-create-touch.html [ Failure ]
+ webkit.org/b/278719 fast/events/touch/document-create-touch-list.html [ Failure ]
+ webkit.org/b/278719 fast/events/touch/document-create-touch-list-ios.html [ Failure ]
+-webkit.org/b/278719 fast/events/touch/frame-hover-update.html [ Failure ]
+ webkit.org/b/278719 fast/events/touch/gesture-event-basic.html [ Failure ]
+ webkit.org/b/278719 fast/events/touch/gesture/gesture-scrollbar.html [ Failure ]
+ webkit.org/b/278719 fast/events/touch/gesture/gesture-tap-active-state-iframe.html [ Timeout ]
+diff --git a/LayoutTests/platform/wpe/TestExpectations b/LayoutTests/platform/wpe/TestExpectations
+index 18e062cf58..38d4b477d8 100644
+--- a/LayoutTests/platform/wpe/TestExpectations
++++ b/LayoutTests/platform/wpe/TestExpectations
+@@ -842,7 +842,6 @@ webkit.org/b/228311 imported/w3c/web-platform-tests/css/css-shadow/css-scoping-s
+ fast/events/mouse-cursor-pseudo-elements.html [ Failure Pass ]
+ 
+ webkit.org/b/278719 fast/events/touch/touch-event-frames.html [ Failure ]
+-webkit.org/b/278719 fast/events/touch/frame-hover-update.html [ Failure ]
+ webkit.org/b/278719 fast/events/touch/touch-event-pageXY.html [ Failure ]
+ 
+ fast/multicol/layers-split-across-columns.html [ ImageOnlyFailure ]
+diff --git a/Source/WebCore/dom/Document.cpp b/Source/WebCore/dom/Document.cpp
+index bc5d0343e8..b7d634c271 100644
+--- a/Source/WebCore/dom/Document.cpp
++++ b/Source/WebCore/dom/Document.cpp
+@@ -10252,6 +10252,9 @@ void Document::updateHoverActiveState(const HitTestRequest& request, Element* in
+         innerElementInDocument = innerElementInDocument->document().ownerElement();
+     }
+ 
++    // A touch sets and unsets :active, but leaves :hover to the mouse, since a finger does not hover.
++    bool changeHover = !request.touchEvent();
++
+     RefPtr oldActiveElement = m_activeElement.get();
+     if (oldActiveElement && !request.active()) {
+         // We are clearing the :active chain because the mouse has been released.
+@@ -10288,12 +10291,7 @@ void Document::updateHoverActiveState(const HitTestRequest& request, Element* in
+     // at the time the mouse went down, unless the capture element changed.
+     bool mustBeInActiveChain = request.active() && request.move() && captureElementChanged == CaptureChange::No;
+ 
+-    RefPtr oldHoveredElement = WTF::move(m_hoveredElement);
+-
+-    // A touch release does not set a new hover target; clearing the element we're working with
+-    // will clear the chain of hovered elements all the way to the top of the tree.
+-    if (request.touchRelease())
+-        innerElementInDocument = nullptr;
++    RefPtr oldHoveredElement = m_hoveredElement;
+ 
+     // Check to see if the hovered Element has changed.
+     // If it hasn't, we do not need to do anything.
+@@ -10301,7 +10299,8 @@ void Document::updateHoverActiveState(const HitTestRequest& request, Element* in
+     while (newHoveredElement && !newHoveredElement->renderer())
+         newHoveredElement = newHoveredElement->parentElementInComposedTree();
+ 
+-    m_hoveredElement = newHoveredElement;
++    if (changeHover)
++        m_hoveredElement = newHoveredElement;
+ 
+     auto isInForeignTopLayer = [](Element* candidate) {
+         for (auto* element = candidate; element; element = element->parentElementInComposedTree()) {
+@@ -10321,7 +10320,7 @@ void Document::updateHoverActiveState(const HitTestRequest& request, Element* in
+     if (commonAncestor && !commonAncestor->hovered())
+         commonAncestor = nullptr;
+ 
+-    if (oldHoveredElement != newHoveredElement) {
++    if (changeHover && oldHoveredElement != newHoveredElement) {
+         for (CheckedPtr element = oldHoveredElement.get(); element; element = element->parentElementInComposedTree()) {
+             if (element.get() == commonAncestor.get())
+                 break;
+@@ -10350,7 +10349,7 @@ void Document::updateHoverActiveState(const HitTestRequest& request, Element* in
+             elementsToSetActive.append(*element);
+         if (element == commonAncestor)
+             sawCommonAncestor = true;
+-        if (!sawCommonAncestor)
++        if (changeHover && !sawCommonAncestor)
+             elementsToSetHover.append(*element);
+         if (atTopLayerBoundary)
+             break;
+diff --git a/Source/WebCore/page/EventHandler.cpp b/Source/WebCore/page/EventHandler.cpp
+index 55c7460fc3..c66cf19403 100644
+--- a/Source/WebCore/page/EventHandler.cpp
++++ b/Source/WebCore/page/EventHandler.cpp
+@@ -5813,9 +5813,15 @@ std::expected<bool, RemoteFrameGeometryTransformer> EventHandler::handleTouchEve
+             m_originatingTouchPointTargets.set(touchPointTargetKey, element);
+             touchTarget = element;
+         } else if (pointState == PlatformTouchPoint::TouchReleased || pointState == PlatformTouchPoint::TouchCancelled) {
+-            // No need to perform a hit-test since we only need to unset :hover and :active states.
+-            if (!shouldGesturesTriggerActive() && allTouchReleased)
+-                protect(frame->document())->updateHoverActiveState(hitType, 0);
++            // No need to perform a hit-test since we only need to unset the :active state, in the document where the
++            // touch started and in each document above it. Unsetting :hover is what unsets the documents of frames
++            // below for a mouse, and a touch leaves :hover alone.
++            if (!shouldGesturesTriggerActive() && allTouchReleased) {
++                RefPtr document = m_originatingTouchPointDocument ? m_originatingTouchPointDocument.get() : frame->document();
++                for (; document && document != frame->document(); document = document->parentDocument())
++                    document->updateHoverActiveState(hitType, nullptr);
++                protect(frame->document())->updateHoverActiveState(hitType, nullptr);
++            }
+             if (touchPointTargetKey == m_originatingTouchPointTargetKey)
+                 m_originatingTouchPointTargetKey = 0;
+ 
+diff --git a/Source/WebCore/rendering/HitTestRequest.h b/Source/WebCore/rendering/HitTestRequest.h
+index 7fe6b2b9d4..64ccc553c0 100644
+--- a/Source/WebCore/rendering/HitTestRequest.h
++++ b/Source/WebCore/rendering/HitTestRequest.h
+@@ -108,7 +108,6 @@ public:
+ 
+     // Convenience functions
+     bool touchMove() const { return move() && touchEvent(); }
+-    bool touchRelease() const { return release() && touchEvent(); }
+ 
+     OptionSet<Type> type() const { return m_type; }
+ 
+-- 
+2.53.0
+
