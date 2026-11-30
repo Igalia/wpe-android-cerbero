@@ -18,7 +18,10 @@
 # Boston, MA 02111-1307, USA.
 
 import os
+from pathlib import Path
+
 from cerbero.config import Platform
+from cerbero.tools.dsymutil import is_ar_archive, is_elf_file, is_macho_file
 from cerbero.utils import shell, run_until_complete, messages as m
 
 
@@ -47,6 +50,11 @@ class Strip(object):
         for f in self.excludes:
             if f in path:
                 return
+
+        # strip rejects anything that isn't an object file or an archive of them
+        fp = Path(path)
+        if not (is_elf_file(fp) or is_macho_file(fp) or is_ar_archive(fp)):
+            return
 
         if self.config.target_platform == Platform.DARWIN:
             cmd = self.strip_cmd + ['-x', path]
