@@ -14,6 +14,13 @@ class Recipe(recipe.Recipe):
         version = 'git'
         commit = wpewebkit_commit
 
+    # The PGO profile trained for this commit, per architecture: (URL, sha256 of the .profdata.xz).
+    # It is made on a device with the instrumented packages of the same commit
+    # (WPEWEBKIT_PGO_<ARCH>=generate below; see docs/pgo.md in wpe-android). An architecture
+    # without one builds without PGO.
+    pgo_profiles = {
+    }
+
     deps = [
         'icu',
         'freetype',
@@ -159,17 +166,23 @@ class Recipe(recipe.Recipe):
 
         # Optional optimizations, chosen with environment variables. Cerbero does not notice when
         # they change: rebuild with `buildone wpewebkit`.
-        # WPEWEBKIT_LTO=thin (or full): link-time optimization.
-        lto = os.environ.get('WPEWEBKIT_LTO')
-        if lto:
-            self.configure_options += [f'-DLTO_MODE={lto}']
         # Profile-guided optimization. A profile only fits the architecture it was made on, so the
         # variable names it, e.g. WPEWEBKIT_PGO_ARM64:
+        #   unset     the profile in pgo_profiles for the architecture, if any (not in Debug builds)
         #   generate  a library that writes a profile while it runs, to train one
+        #   none      no profile
         #   <path>    a library optimized with that merged .profdata
         arch_suffix = self.config.target_arch.upper()
         pgo = os.environ.get(f'WPEWEBKIT_PGO_{arch_suffix}')
         self.pgo_profile = None
+        self.pgo_profile_download = None
+        if pgo is None and self.config.target_arch in self.pgo_profiles and self.build_variant != 'Debug':
+            url, sha256 = self.pgo_profiles[self.config.target_arch]
+            archive = os.path.join(self.config.local_sources, 'wpewebkit-pgo', os.path.basename(url))
+            self.pgo_profile_download = (url, sha256, archive)
+            pgo = os.path.splitext(archive)[0]
+        elif pgo == 'none':
+            pgo = None
         pgo_flags = None
         if pgo == 'generate':
             # WebKit instruments only its own targets: the flags also instrument Skia, ANGLE and
@@ -187,6 +200,11 @@ class Recipe(recipe.Recipe):
         if pgo_flags:
             self.append_env('CFLAGS', pgo_flags)
             self.append_env('CXXFLAGS', pgo_flags)
+        # WPEWEBKIT_LTO=thin, full or off: link-time optimization. Builds with a profile get thin
+        # unless it says otherwise.
+        lto = os.environ.get('WPEWEBKIT_LTO', 'thin' if self.pgo_profile else 'off')
+        if lto != 'off':
+            self.configure_options += [f'-DLTO_MODE={lto}']
         # Compiler flags for one architecture, e.g. WPEWEBKIT_CFLAGS_ARM64=-mno-outline-atomics.
         cflags = os.environ.get(f'WPEWEBKIT_CFLAGS_{arch_suffix}')
         if cflags:
@@ -194,9 +212,23 @@ class Recipe(recipe.Recipe):
             self.append_env('CXXFLAGS', cflags)
 
     async def configure(self):
+        # Here rather than in fetch, so that every configure checks the profile against the pin.
+        if self.pgo_profile_download:
+            await self._fetch_pgo_profile()
         await super().configure()
         if self.pgo_profile:
             self._check_pgo_profile_is_used()
+
+    async def _fetch_pgo_profile(self):
+        import lzma
+        import shutil
+        url, sha256, archive = self.pgo_profile_download
+        # Downloads the file again when the copy there does not match the checksum.
+        await shell.download(url, archive, checksum=sha256, logfile=self.logfile)
+        unpacked = self.pgo_profile + '.tmp'
+        with lzma.open(archive) as source, open(unpacked, 'wb') as target:
+            shutil.copyfileobj(source, target)
+        os.replace(unpacked, self.pgo_profile)
 
     def _check_pgo_profile_is_used(self):
         # WebKit compile-tests -fprofile-use=<profile> and leaves it out of every compile when
