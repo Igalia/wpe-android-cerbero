@@ -5,6 +5,10 @@ inputs:
   target_arch:
     description: Target architecture
     required: true
+  variant:
+    description: normal, or pgogen for WebKit instrumented to train a PGO profile, built in its own prefix
+    required: false
+    default: normal
 
 runs:
   using: composite
@@ -19,5 +23,5 @@ runs:
         tee local.cbc <<EOF
         use_ccache = True
         local_sources = "$HOME/cerbero-sources"
-        home_dir = "$HOME/cerbero-build-$ANDROID_ARCH"
+        home_dir = "$HOME/cerbero-build-$ANDROID_ARCH${{ inputs.variant == 'pgogen' && '-pgogen' || '' }}"
         EOF
