@@ -163,3 +163,43 @@ class Recipe(recipe.Recipe):
         lto = os.environ.get('WPEWEBKIT_LTO')
         if lto:
             self.configure_options += [f'-DLTO_MODE={lto}']
+        # Profile-guided optimization. A profile only fits the architecture it was made on, so the
+        # variable names it, e.g. WPEWEBKIT_PGO_ARM64:
+        #   generate  a library that writes a profile while it runs, to train one
+        #   <path>    a library optimized with that merged .profdata
+        arch_suffix = self.config.target_arch.upper()
+        pgo = os.environ.get(f'WPEWEBKIT_PGO_{arch_suffix}')
+        self.pgo_profile = None
+        pgo_flags = None
+        if pgo == 'generate':
+            # WebKit instruments only its own targets: the flags also instrument Skia, ANGLE and
+            # WPEPlatform. Android ends app processes with SIGKILL, or with _exit() on
+            # System.exit(), so the profile runtime never writes the counters at exit: they live
+            # in the mapped profile file instead (continuous mode, %c in LLVM_PROFILE_FILE), which
+            # needs counter relocation on ELF and cannot hold value profiles.
+            self.configure_options += ['-DENABLE_LLVM_PROFILE_GENERATION=ON']
+            pgo_flags = '-fprofile-generate -mllvm -runtime-counter-relocation -mllvm -disable-vp'
+        elif pgo:
+            self.configure_options += ['-DUSE_PGO_PROFILE=ON', f'-DPGO_PROFILE_PATH={pgo}']
+            self.pgo_profile = pgo
+            # The profile has no value profiles (see generate above).
+            pgo_flags = '-mllvm -disable-vp'
+        if pgo_flags:
+            self.append_env('CFLAGS', pgo_flags)
+            self.append_env('CXXFLAGS', pgo_flags)
+
+    async def configure(self):
+        await super().configure()
+        if self.pgo_profile:
+            self._check_pgo_profile_is_used()
+
+    def _check_pgo_profile_is_used(self):
+        # WebKit compile-tests -fprofile-use=<profile> and leaves it out of every compile when
+        # clang cannot read the profile, which would build the library without it.
+        import re
+        with open(os.path.join(self.build_dir, 'CMakeCache.txt')) as f:
+            cache = f.read()
+        checks = re.findall(r'^(C|CXX)_COMPILER_SUPPORTS_-fprofile-use\S*:INTERNAL=(.*)$', cache, re.M)
+        if sorted(checks) != [('C', '1'), ('CXX', '1')]:
+            raise FatalError(f'The compiler cannot use the PGO profile {self.pgo_profile}: merge '
+                             'it with the llvm-profdata of the NDK that builds WebKit')
