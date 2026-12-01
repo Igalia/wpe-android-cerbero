@@ -17,14 +17,16 @@ log = logging.getLogger(__name__)
 
 _PKGNAME_REGEX = re.compile(r"""
     \A                              # String start
-    (?P<name>wpewebkit(?:-deps)?)   # Package name
+    (?P<name>wpewebkit(?:-deps|-pgogen)?)  # Package name (pgogen: instrumented to train a PGO profile)
     -android                        # Platform
     -(?P<arch>[\w^\d]\w*)           # Architecture
     -(?P<version>\d[\d.]*\d)        # Version
     (?:-(?P<kind>runtime))?         # Is it a runtime package?
     (?:-(?P<date>\d{8})             # Optional date..
         (?P<revision>[A-Z]))?       #   ..and revision
-    \.tar\.xz                       # Suffixes
+    (?P<suffix>\.tar\.xz            # A package..
+        |\.profdata\.xz             #   ..or a PGO profile..
+        |\.json)                    #   ..and how it was made
     \Z                              # String end
     """, re.VERBOSE)
 
@@ -36,6 +38,7 @@ class PackageSpec:
     kind: str or None
     date: str or None
     revision: str or None
+    suffix: str
 
     def __init__(self, pkgname):
         m = _PKGNAME_REGEX.match(pkgname)
@@ -57,7 +60,8 @@ class PackageSpec:
             and self.version == other.version \
             and self.kind == other.kind \
             and self.date == other.date \
-            and self.revision == other.revision
+            and self.revision == other.revision \
+            and self.suffix == other.suffix
 
     def __str__(self) -> str:
         return "-".join(item for item in
@@ -67,7 +71,7 @@ class PackageSpec:
                          self.version,
                          self.kind,
                          self.datecode)
-                        if item) + ".tar.xz"
+                        if item) + self.suffix
 
     def __repr__(self) -> str:
         return (f"{self.__class__.__name__}("
@@ -76,13 +80,18 @@ class PackageSpec:
                 f"version={self.version!r}, "
                 f"kind={self.kind!r}, "
                 f"date={self.datecode!r}, "
-                f"revision={self.revision!r})")
+                f"revision={self.revision!r}, "
+                f"suffix={self.suffix!r})")
 
 
 async def with_sftp(fn, *arg, **kw):
-    async with asyncssh.connect("wpewebkit.org", port=7575, username="www-data",
-                                known_hosts=asyncssh.import_known_hosts(os.getenv("UPLOAD_SSH_KNOWN_HOSTS")),
-                                passphrase=os.getenv("UPLOAD_KEY_PASSWD")) as conn:
+    # Outside CI (e.g. to publish a PGO profile), the user's known hosts and keys or agent are used.
+    options = {}
+    if os.getenv("UPLOAD_SSH_KNOWN_HOSTS"):
+        options["known_hosts"] = asyncssh.import_known_hosts(os.getenv("UPLOAD_SSH_KNOWN_HOSTS"))
+    if os.getenv("UPLOAD_KEY_PASSWD"):
+        options["passphrase"] = os.getenv("UPLOAD_KEY_PASSWD")
+    async with asyncssh.connect("wpewebkit.org", port=7575, username="www-data", **options) as conn:
         async with conn.start_sftp_client() as sftp:
             return await fn(sftp, *arg, **kw)
 
