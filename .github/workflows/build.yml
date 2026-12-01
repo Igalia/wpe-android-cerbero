@@ -15,6 +15,10 @@ on:
           - skip
           - dry-run
           - "yes"
+      pgo_generate:
+        description: Build the arm64 WebKit instrumented to train its PGO profile
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -34,6 +38,12 @@ jobs:
       fail-fast: false
       matrix:
         target: [arm64, x86_64]
+        variant: [normal]
+        # WebKit instrumented to train its PGO profile (wpe-android's docs/pgo.md), only in runs started by hand that
+        # ask for it: it takes as long as the normal arm64 build, and only the training of a profile needs it.
+        include: ${{ fromJSON(inputs.pgo_generate && '[{"target":"arm64","variant":"pgogen"}]' || '[]') }}
+    env:
+      PACKAGES: ${{ matrix.variant == 'pgogen' && 'wpewebkit-pgogen' || 'wpewebkit*' }}-android-${{ matrix.target }}*
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,6 +54,7 @@ jobs:
         uses: ./.github/actions/setup-cerbero
         with:
           target_arch: ${{ matrix.target }}
+          variant: ${{ matrix.variant }}
 
       - name: Bootstrap Cerbero
         run: |
@@ -51,18 +62,41 @@ jobs:
             bootstrap -y --system no --toolchains yes --build-tools yes
 
       - name: Build the packages
+        if: matrix.variant == 'normal'
         run: |
           ./cerbero-uninstalled -t -c local.cbc -c "$ANDROID_CONFIG" \
             package -f wpewebkit
           ./cerbero-uninstalled -t -c local.cbc -c "$ANDROID_CONFIG" \
             package -f wpewebkit-deps
 
+      - name: Build the instrumented WebKit
+        if: matrix.variant == 'pgogen'
+        env:
+          WPEWEBKIT_PGO_ARM64: generate
+        run: |
+          ./cerbero-uninstalled -t -c local.cbc -c "$ANDROID_CONFIG" \
+            package -f wpewebkit
+          for package in wpewebkit-android-${{ matrix.target }}-*.tar.xz; do
+            mv "$package" "wpewebkit-pgogen-${package#wpewebkit-}"
+          done
+
+      - name: Check the instrumentation of WebKit
+        if: matrix.target == 'arm64'
+        run: |
+          # Only the instrumented library has profile counters.
+          runtime=$(ls ${PACKAGES%\*}-*-runtime.tar.xz | grep -v -- '-deps-')
+          tar -xJf "$runtime" -O lib/libWPEWebKit-2.0.so > libWPEWebKit-check.so
+          if readelf -S libWPEWebKit-check.so | grep -q __llvm_prf_cnts; then instrumented=pgogen; else instrumented=normal; fi
+          rm libWPEWebKit-check.so
+          echo "$runtime: $instrumented"
+          test "$instrumented" = "${{ matrix.variant }}"
+
       - name: Upload the packages
         if: github.event_name != 'merge_group'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: wpe-deps-${{ matrix.target }}
-          path: ./wpewebkit*-android-${{ matrix.target }}*
+          name: wpe-deps-${{ matrix.target }}${{ matrix.variant == 'pgogen' && '-pgogen' || '' }}
+          path: ./${{ env.PACKAGES }}
           if-no-files-found: error
 
       - name: Upload the packages to wpewebkit.org
@@ -71,4 +105,4 @@ jobs:
           UPLOAD_DRY_RUN: ${{ inputs.upload_packages == 'dry-run' }}
           UPLOAD_KEY_PASSWD: ${{ secrets.UPLOAD_KEY_PASSWD }}
           UPLOAD_SSH_KNOWN_HOSTS: ${{ secrets.UPLOAD_SSH_KNOWN_HOSTS }}
-        run: python3 .github/scripts/upload.py "./wpewebkit*-android-${{ matrix.target }}*"
+        run: python3 .github/scripts/upload.py "./$PACKAGES"
