@@ -5,6 +5,9 @@ class Recipe(custom.GStreamer):
     name = 'gst-plugins-base-1.0'
     btype = BuildType.MESON
     tarball_checksum = 'ade70e3381fcbb024f1f20aa9ede9b5654aeed39d5bd70b1a98f53015e501117'
+    patches = [
+        'gst-plugins-base-1.0/0001-audioringbuffer-Wake-a-waiting-writer-without-the-ob.patch',
+    ]
     meson_options = {# enabled plugins
                      'gl': 'enabled',
                      'gl-graphene': 'enabled',
