@@ -1,0 +1,325 @@
+From cbd239ccbc3572fbf50600515cd90ebe6e68f4bd Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Juan=20Jos=C3=A9=20S=C3=A1nchez=20Penas?=
+ <jjsanchez@igalia.com>
+Date: Mon, 30 Nov 2026 21:00:50 +0100
+Subject: [PATCH] audioringbuffer: Wake a waiting writer without the object
+ lock
+
+Before this change, gst_audio_ring_buffer_advance() took the object
+lock to wake a writer waiting for room. Devices call it from their real
+time threads, and GStreamer pauses and stops them with that lock held,
+so a device whose pause waits for its callback, such as an AAudio
+stream on Android's low latency path, could deadlock. Commit
+8c5203ba0e33 ("audioringbuffer: set waiting to 0 when signaling")
+clears the flag before pausing, but an advance that cleared it just
+after the pausing thread took the lock still waits for that lock while
+the pause waits for the callback.
+
+With this change, the writer clears the waiting flag itself once it
+wakes, and advance signals while the flag is set, without the lock. A
+signal that comes before the writer waits is lost, but the flag stays
+set and the next advance signals again, as when an advance comes
+between the writer's check for room and its setting of the flag.
+---
+ gst-libs/gst/audio/gstaudioringbuffer.c |  21 ++-
+ tests/check/libs/audioringbuffer.c      | 228 ++++++++++++++++++++++++
+ tests/check/meson.build                 |   1 +
+ 3 files changed, 243 insertions(+), 7 deletions(-)
+ create mode 100644 subprojects/gst-plugins-base/tests/check/libs/audioringbuffer.c
+
+diff --git a/gst-libs/gst/audio/gstaudioringbuffer.c b/gst-libs/gst/audio/gstaudioringbuffer.c
+index 9781ef2..f61f9c6 100644
+--- a/gst-libs/gst/audio/gstaudioringbuffer.c
++++ b/gst-libs/gst/audio/gstaudioringbuffer.c
+@@ -1660,6 +1660,9 @@ wait_segment (GstAudioRingBuffer * buf)
+     if (g_atomic_int_compare_and_exchange (&buf->waiting, 0, 1)) {
+       GST_DEBUG_OBJECT (buf, "waiting..");
+       GST_AUDIO_RING_BUFFER_WAIT (buf);
++      /* gst_audio_ring_buffer_advance() leaves the flag for the waiter to
++       * clear, see there. */
++      g_atomic_int_set (&buf->waiting, 0);
+ 
+       if (G_UNLIKELY (buf->flushing))
+         goto flushing;
+@@ -2223,6 +2226,10 @@ gst_audio_ring_buffer_prepare_read (GstAudioRingBuffer * buf, gint * segment,
+  * Subclasses should call this function to notify the fact that
+  * @advance segments are now processed by the device.
+  *
++ * It does not take the object lock, so a device's real time thread can call
++ * it while another thread holds that lock, for example to pause the device
++ * and wait for that real time thread.
++ *
+  * MT safe.
+  */
+ void
+@@ -2234,14 +2241,14 @@ gst_audio_ring_buffer_advance (GstAudioRingBuffer * buf, guint advance)
+   gst_atomic_uint64_add (&buf->priv->segdone, advance);
+   g_atomic_int_add (&buf->segdone, advance);
+ 
+-  /* the lock is already taken when the waiting flag is set,
+-   * we grab the lock as well to make sure the waiter is actually
+-   * waiting for the signal */
+-  if (g_atomic_int_compare_and_exchange (&buf->waiting, 1, 0)) {
+-    GST_OBJECT_LOCK (buf);
+-    GST_DEBUG_OBJECT (buf, "signal waiter");
++  /* Wake a writer waiting for room without the object lock. The writer sets
++   * the flag with that lock held and clears it only once it woke. A signal
++   * that comes before the writer waits is lost, but the flag stays set and the
++   * next advance signals again, the same as when an advance comes between the
++   * writer's check for room and its setting the flag. */
++  if (g_atomic_int_get (&buf->waiting)) {
++    GST_LOG_OBJECT (buf, "signal waiter");
+     GST_AUDIO_RING_BUFFER_SIGNAL (buf);
+-    GST_OBJECT_UNLOCK (buf);
+   }
+ }
+ 
+diff --git a/tests/check/libs/audioringbuffer.c b/tests/check/libs/audioringbuffer.c
+new file mode 100644
+index 0000000..e8b4c27
+--- /dev/null
++++ b/tests/check/libs/audioringbuffer.c
+@@ -0,0 +1,228 @@
++/* GStreamer
++ * Copyright (C) 2026 Igalia, S.L.
++ *     Author: Juan José Sánchez Penas <jjsanchez@igalia.com>
++ *
++ * audioringbuffer.c: Unit tests for the GstAudioRingBuffer base class
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the
++ * Free Software Foundation, Inc., 51 Franklin St, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++#ifdef HAVE_CONFIG_H
++#include "config.h"
++#endif
++
++#include <gst/check/gstcheck.h>
++#include <gst/audio/audio.h>
++
++/* 10 ms segments of 8 kHz mono S16, four of them */
++#define SEGMENT_SAMPLES 80
++#define SEGMENTS 4
++
++typedef struct
++{
++  GstAudioRingBuffer parent;
++} GstTestRingBuffer;
++
++typedef struct
++{
++  GstAudioRingBufferClass parent_class;
++} GstTestRingBufferClass;
++
++GType gst_test_ring_buffer_get_type (void);
++G_DEFINE_TYPE (GstTestRingBuffer, gst_test_ring_buffer,
++    GST_TYPE_AUDIO_RING_BUFFER);
++
++static gboolean
++gst_test_ring_buffer_acquire (GstAudioRingBuffer * buf,
++    GstAudioRingBufferSpec * spec)
++{
++  spec->segsize = SEGMENT_SAMPLES * GST_AUDIO_INFO_BPF (&spec->info);
++  spec->segtotal = SEGMENTS;
++  buf->size = spec->segtotal * spec->segsize;
++  buf->memory = g_malloc0 (buf->size);
++  return TRUE;
++}
++
++static gboolean
++gst_test_ring_buffer_release (GstAudioRingBuffer * buf)
++{
++  g_clear_pointer (&buf->memory, g_free);
++  return TRUE;
++}
++
++static gboolean
++gst_test_ring_buffer_start (GstAudioRingBuffer * buf)
++{
++  return TRUE;
++}
++
++static gboolean
++gst_test_ring_buffer_stop (GstAudioRingBuffer * buf)
++{
++  return TRUE;
++}
++
++static void
++gst_test_ring_buffer_init (GstTestRingBuffer * self)
++{
++}
++
++static void
++gst_test_ring_buffer_class_init (GstTestRingBufferClass * klass)
++{
++  GstAudioRingBufferClass *rb_class = GST_AUDIO_RING_BUFFER_CLASS (klass);
++
++  rb_class->acquire = gst_test_ring_buffer_acquire;
++  rb_class->release = gst_test_ring_buffer_release;
++  rb_class->start = gst_test_ring_buffer_start;
++  rb_class->resume = gst_test_ring_buffer_start;
++  rb_class->pause = gst_test_ring_buffer_stop;
++  rb_class->stop = gst_test_ring_buffer_stop;
++}
++
++static GstAudioRingBuffer *
++start_ring_buffer (void)
++{
++  GstAudioRingBuffer *buf;
++  GstCaps *caps;
++
++  buf = gst_object_ref_sink (g_object_new (gst_test_ring_buffer_get_type (),
++          NULL));
++
++  buf->spec.latency_time = 10000;
++  buf->spec.buffer_time = SEGMENTS * buf->spec.latency_time;
++  caps = gst_caps_from_string ("audio/x-raw, format=S16LE, "
++      "layout=interleaved, rate=8000, channels=1");
++  fail_unless (gst_audio_ring_buffer_parse_caps (&buf->spec, caps));
++  gst_caps_unref (caps);
++
++  fail_unless (gst_audio_ring_buffer_open_device (buf));
++  fail_unless (gst_audio_ring_buffer_acquire (buf, &buf->spec));
++  gst_audio_ring_buffer_set_flushing (buf, FALSE);
++  gst_audio_ring_buffer_may_start (buf, TRUE);
++  fail_unless (gst_audio_ring_buffer_start (buf));
++
++  return buf;
++}
++
++static void
++stop_ring_buffer (GstAudioRingBuffer * buf)
++{
++  fail_unless (gst_audio_ring_buffer_release (buf));
++  fail_unless (gst_audio_ring_buffer_close_device (buf));
++  gst_object_unref (buf);
++}
++
++/* Waits up to five seconds for an atomic flag to be set */
++static gboolean
++wait_for_flag (gint * flag)
++{
++  gint64 end = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
++
++  while (!g_atomic_int_get (flag)) {
++    if (g_get_monotonic_time () > end)
++      return FALSE;
++    g_usleep (1000);
++  }
++  return TRUE;
++}
++
++static guint
++commit_segments (GstAudioRingBuffer * buf, guint64 segment, guint segments)
++{
++  gint samples = segments * SEGMENT_SAMPLES;
++  guint8 *data = g_malloc0 (samples * GST_AUDIO_INFO_BPF (&buf->spec.info));
++  guint64 sample = segment * SEGMENT_SAMPLES;
++  gint accum = 0;
++  guint written;
++
++  written = gst_audio_ring_buffer_commit (buf, &sample, data, samples, samples,
++      &accum);
++  g_free (data);
++  return written;
++}
++
++static gpointer
++commit_one_more_segment (gpointer data)
++{
++  return GUINT_TO_POINTER (commit_segments (data, SEGMENTS, 1));
++}
++
++typedef struct
++{
++  GstAudioRingBuffer *buf;
++  gint done;
++} AdvanceData;
++
++static gpointer
++advance_one_segment (gpointer data)
++{
++  AdvanceData *advance = data;
++
++  gst_audio_ring_buffer_advance (advance->buf, 1);
++  g_atomic_int_set (&advance->done, 1);
++  return NULL;
++}
++
++/* A device thread must be able to advance the ring buffer while another thread
++ * holds its object lock, for example a thread that pauses the device and waits
++ * for that device thread, and the advance must still wake a writer that waits
++ * for room. */
++GST_START_TEST (test_advance_without_object_lock)
++{
++  GstAudioRingBuffer *buf = start_ring_buffer ();
++  AdvanceData advance = { buf, 0 };
++  GThread *writer, *advancer;
++  gboolean advanced;
++
++  fail_unless_equals_int (commit_segments (buf, 0, SEGMENTS),
++      SEGMENTS * SEGMENT_SAMPLES);
++
++  /* The ring buffer is full, so the writer waits. It holds the object lock
++   * from setting the waiting flag until it waits, so once the flag is set and
++   * this thread has the lock, the writer waits. */
++  writer = g_thread_new ("writer", commit_one_more_segment, buf);
++  fail_unless (wait_for_flag (&buf->waiting));
++  GST_OBJECT_LOCK (buf);
++
++  advancer = g_thread_new ("advancer", advance_one_segment, &advance);
++  advanced = wait_for_flag (&advance.done);
++  GST_OBJECT_UNLOCK (buf);
++  g_thread_join (advancer);
++
++  fail_unless (advanced, "advancing waited for the object lock");
++  fail_unless_equals_int (GPOINTER_TO_UINT (g_thread_join (writer)),
++      SEGMENT_SAMPLES);
++  fail_unless_equals_int (buf->waiting, 0);
++
++  stop_ring_buffer (buf);
++}
++
++GST_END_TEST;
++
++static Suite *
++audioringbuffer_suite (void)
++{
++  Suite *s = suite_create ("audioringbuffer");
++  TCase *tc_chain = tcase_create ("general");
++
++  suite_add_tcase (s, tc_chain);
++  tcase_add_test (tc_chain, test_advance_without_object_lock);
++
++  return s;
++}
++
++GST_CHECK_MAIN (audioringbuffer);
+diff --git a/tests/check/meson.build b/tests/check/meson.build
+index c5b3a24..d159090 100644
+--- a/tests/check/meson.build
++++ b/tests/check/meson.build
+@@ -7,6 +7,7 @@ base_tests = [
+   [ 'libs/audiocdsrc.c' ],
+   [ 'libs/audiodecoder.c' ],
+   [ 'libs/audioencoder.c' ],
++  [ 'libs/audioringbuffer.c' ],
+   [ 'libs/audiosink.c' ],
+   [ 'libs/baseaudiovisualizer.c' ],
+   [ 'libs/discoverer.c' ],
+-- 
+2.50.1 (Apple Git-155)
+
