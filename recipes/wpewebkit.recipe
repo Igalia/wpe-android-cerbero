@@ -89,6 +89,7 @@ class Recipe(recipe.Recipe):
         'wpewebkit/0006-WPE-Android-Apply-the-throttle-state-of-auxiliary-pr.patch',
         'wpewebkit/0007-WPE-Android-Let-hidden-pages-that-change-their-title.patch',
         'wpewebkit/0008-GTK-WPE-Touches-set-active-and-leave-hover-to-the-mo.patch',
+        'wpewebkit/0009-GStreamer-Run-Web-Audio-at-the-rate-of-the-default-a.patch',
     ]
 
     files_libs = [
