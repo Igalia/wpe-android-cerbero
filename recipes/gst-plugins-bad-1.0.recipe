@@ -10,6 +10,10 @@ class Recipe(custom.GStreamer):
     else:
       licenses = [{License.LGPLv2Plus: None, License.BSD_3_Clause: ['subprojects/gst-plugins-bad/ext/sctp/usrsctp/LICENSE.md']}]
     tarball_checksum = '670d888bde8242579b0d8e91f60cf337aa7be20ca7c315ebfbdd6e5a9218d104'
+    patches = [
+        'gst-plugins-bad-1.0/0001-aaudio-Add-a-sink-for-Android-s-AAudio.patch',
+        'gst-plugins-bad-1.0/0002-aaudio-List-Android-s-default-output-as-a-device.patch',
+    ]
     # Explicitly enable plugins that we provide dependencies for to ensure that
     # we error out if they weren't found.
     meson_options = {'gpl': 'enabled',
@@ -642,6 +646,7 @@ class Recipe(custom.GStreamer):
         if self.config.target_platform in (Platform.ANDROID):
             self.deps += ['vulkan-android']
             self.enable_plugin('tinyalsa', 'sys', dep='tinyalsa')
+            self.enable_plugin('aaudio', 'sys')
 
         # TODO: Vulkan support on Linux and Windows
         if self.config.target_platform in (Platform.LINUX, Platform.WINDOWS):
