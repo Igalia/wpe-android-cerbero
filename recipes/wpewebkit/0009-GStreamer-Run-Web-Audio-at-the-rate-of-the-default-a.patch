@@ -1,0 +1,126 @@
+From 7c969f1ee035c6ace6f3c9af6cb4d7cb01cae53a Mon Sep 17 00:00:00 2001
+From: "Juan J. Sanchez" <jjsanchez@igalia.com>
+Date: Mon, 30 Nov 2026 21:03:10 +0100
+Subject: [PATCH] [GStreamer] Run Web Audio at the rate of the default audio
+ output Need the bug URL (OOPS!).
+
+Reviewed by NOBODY (OOPS!).
+
+Before this change, the GStreamer ports gave Web Audio a hardware rate
+of 44100 Hz on every device. Outputs that play another rate, 48000 Hz
+on most phones, converted every Web Audio stream, and some of them only
+give their low latency path at their own rate.
+
+With this change, the hardware rate is the rate of the default audio
+output when its device gives a single one, found in the same pass over
+the audio devices that finds the most output channels. Otherwise it
+stays 44100 Hz, as with PulseAudio and PipeWire, which give a range.
+The variable that tests use to set the most output channels sets only
+that, no longer the rate too.
+
+No new tests (OOPS!).
+
+* Source/WebCore/platform/audio/gstreamer/AudioDestinationGStreamer.cpp:
+(WebCore::audioOutputs):
+(WebCore::AudioDestination::hardwareSampleRate):
+(WebCore::AudioDestination::maxChannelCount):
+(WebCore::maximumNumberOfOutputChannels): Deleted.
+---
+ .../gstreamer/AudioDestinationGStreamer.cpp   | 45 ++++++++++++-------
+ 1 file changed, 30 insertions(+), 15 deletions(-)
+
+diff --git a/Source/WebCore/platform/audio/gstreamer/AudioDestinationGStreamer.cpp b/Source/WebCore/platform/audio/gstreamer/AudioDestinationGStreamer.cpp
+index 50f3c96041..d96d9b878a 100644
+--- a/Source/WebCore/platform/audio/gstreamer/AudioDestinationGStreamer.cpp
++++ b/Source/WebCore/platform/audio/gstreamer/AudioDestinationGStreamer.cpp
+@@ -59,21 +59,20 @@ static void initializeAudioDestinationDebugCategory()
+     });
+ }
+ 
+-static unsigned long maximumNumberOfOutputChannels()
++struct AudioOutputs {
++    int maximumChannels { 0 };
++    std::optional<int> defaultRate;
++};
++
++// What the audio outputs take: the most channels, and the rate at which the default output plays without converting,
++// when it gives a single one.
++static const AudioOutputs& audioOutputs()
+ {
+     initializeAudioDestinationDebugCategory();
+ 
+-    static int count = 0;
++    static AudioOutputs outputs;
+     static std::once_flag onceFlag;
+     std::call_once(onceFlag, [] {
+-        auto maxFromEnvironment = StringView::fromLatin1(g_getenv("WEBKIT_GST_MAX_NUMBER_OF_AUDIO_OUTPUT_CHANNELS"));
+-        if (!maxFromEnvironment.isEmpty()) {
+-            if (auto value = WTF::parseInteger<int>(maxFromEnvironment)) {
+-                count = *value;
+-                return;
+-            }
+-        }
+-
+         GRefPtr monitor = adoptGRef(gst_device_monitor_new());
+         GRefPtr caps = adoptGRef(gst_caps_new_empty_simple("audio/x-raw"));
+         gst_device_monitor_add_filter(monitor.get(), "Audio/Sink", caps.get());
+@@ -89,22 +88,37 @@ static unsigned long maximumNumberOfOutputChannels()
+         while (devices) {
+             GRefPtr device = adoptGRef(GST_DEVICE_CAST(devices->data));
+             GRefPtr caps = adoptGRef(gst_device_get_caps(device.get()));
++            GUniquePtr<GstStructure> properties(gst_device_get_properties(device.get()));
++            bool hasSingleRate = properties && gstStructureGet<bool>(properties.get(), "is-default"_s).value_or(false);
++            std::optional<int> rate;
+             unsigned size = gst_caps_get_size(caps.get());
+             for (unsigned i = 0; i < size; i++) {
+                 auto* structure = gst_caps_get_structure(caps.get(), i);
+                 if (gstStructureGetName(structure) != "audio/x-raw"_s)
+                     continue;
+                 if (auto value = gstStructureGet<int>(structure, "channels"_s))
+-                    count = std::max(count, *value);
++                    outputs.maximumChannels = std::max(outputs.maximumChannels, *value);
++                auto structureRate = gstStructureGet<int>(structure, "rate"_s);
++                if (!structureRate || (rate && *rate != *structureRate))
++                    hasSingleRate = false;
++                rate = structureRate;
+             }
++            if (hasSingleRate && rate)
++                outputs.defaultRate = rate;
+             devices = g_list_delete_link(devices, devices);
+         }
+-        GST_DEBUG("maximumNumberOfOutputChannels: %d", count);
++        // Test bots may have no audio device, so the variable gives the channels, but not the rate.
++        auto maxFromEnvironment = StringView::fromLatin1(g_getenv("WEBKIT_GST_MAX_NUMBER_OF_AUDIO_OUTPUT_CHANNELS"));
++        if (!maxFromEnvironment.isEmpty()) {
++            if (auto value = WTF::parseInteger<int>(maxFromEnvironment))
++                outputs.maximumChannels = *value;
++        }
++        GST_DEBUG("Audio outputs take up to %d channels, the default one plays at %d Hz", outputs.maximumChannels, outputs.defaultRate.value_or(0));
+         if (started)
+             gst_device_monitor_stop(monitor.get());
+     });
+ 
+-    return count;
++    return outputs;
+ }
+ 
+ Ref<AudioDestination> AudioDestination::create(const CreationOptions& options)
+@@ -121,12 +135,13 @@ Ref<AudioDestination> AudioDestination::create(const CreationOptions& options)
+ 
+ float AudioDestination::hardwareSampleRate()
+ {
+-    return 44100;
++    // At the rate of the output, no conversion is needed, and some platforms only give their lowest latency then.
++    return audioOutputs().defaultRate.value_or(44100);
+ }
+ 
+ unsigned long AudioDestination::maxChannelCount()
+ {
+-    return maximumNumberOfOutputChannels();
++    return audioOutputs().maximumChannels;
+ }
+ 
+ AudioDestinationGStreamer::AudioDestinationGStreamer(const CreationOptions& options)
+-- 
+2.53.0
+
