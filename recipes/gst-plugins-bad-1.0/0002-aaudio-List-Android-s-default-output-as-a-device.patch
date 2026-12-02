@@ -1,0 +1,288 @@
+From c2a0b59f9161909c516ea80a6f81c8bf69ae2920 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Juan=20Jos=C3=A9=20S=C3=A1nchez=20Penas?=
+ <jjsanchez@igalia.com>
+Date: Mon, 30 Nov 2026 21:00:50 +0100
+Subject: [PATCH 2/2] aaudio: List Android's default output as a device
+
+Applications that take the audio format from the output devices, such
+as WebKit for Web Audio, found no device on Android, so no channels and
+no rate.
+
+The new device provider lists the output that a stream naming no device
+plays on, with the rate and channels it plays without converting, since
+AAudio has no list of devices. On some devices only a stream at that
+rate gets the low latency path.
+---
+ sys/aaudio/gstaaudiodeviceprovider.c | 172 +++++++++++++++++++++++++++
+ sys/aaudio/gstaaudiodeviceprovider.h |  37 ++++++
+ sys/aaudio/gstaaudioplugin.c         |   8 +-
+ sys/aaudio/meson.build               |   2 +
+ 4 files changed, 218 insertions(+), 1 deletion(-)
+ create mode 100644 subprojects/gst-plugins-bad/sys/aaudio/gstaaudiodeviceprovider.c
+ create mode 100644 subprojects/gst-plugins-bad/sys/aaudio/gstaaudiodeviceprovider.h
+
+diff --git a/sys/aaudio/gstaaudiodeviceprovider.c b/sys/aaudio/gstaaudiodeviceprovider.c
+new file mode 100644
+index 0000000..39d9fe8
+--- /dev/null
++++ b/sys/aaudio/gstaaudiodeviceprovider.c
+@@ -0,0 +1,172 @@
++/* GStreamer
++ * Copyright (C) 2026 Igalia, S.L.
++ *     Author: Juan José Sánchez Penas <jjsanchez@igalia.com>
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the
++ * Free Software Foundation, Inc., 51 Franklin St, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++/**
++ * SECTION:element-aaudiodeviceprovider
++ * @title: aaudiodeviceprovider
++ *
++ * Lists the default audio output of Android, with the rate and the channels
++ * it plays without converting, so that applications can produce audio at
++ * that rate. AAudio does not list devices or give their names, so the
++ * provider lists only the output that a stream gets when it names none. Nor
++ * does AAudio tell when that output changes: the provider gives the output
++ * as it was when a monitor started it.
++ *
++ * Since: 1.30
++ */
++
++#ifdef HAVE_CONFIG_H
++#include "config.h"
++#endif
++
++#include "gstaaudiodeviceprovider.h"
++#include "gstaaudiosink.h"
++
++#include <aaudio/AAudio.h>
++
++GST_DEBUG_CATEGORY_STATIC (gst_aaudio_device_provider_debug);
++#define GST_CAT_DEFAULT gst_aaudio_device_provider_debug
++
++struct _GstAAudioDevice
++{
++  GstDevice parent;
++};
++
++G_DEFINE_TYPE (GstAAudioDevice, gst_aaudio_device, GST_TYPE_DEVICE);
++
++static GstElement *
++gst_aaudio_device_create_element (GstDevice * device, const gchar * name)
++{
++  return gst_element_factory_make ("aaudiosink", name);
++}
++
++static void
++gst_aaudio_device_class_init (GstAAudioDeviceClass * klass)
++{
++  GstDeviceClass *device_class = GST_DEVICE_CLASS (klass);
++
++  device_class->create_element = gst_aaudio_device_create_element;
++}
++
++static void
++gst_aaudio_device_init (GstAAudioDevice * self)
++{
++}
++
++struct _GstAAudioDeviceProvider
++{
++  GstDeviceProvider parent;
++};
++
++G_DEFINE_TYPE (GstAAudioDeviceProvider, gst_aaudio_device_provider,
++    GST_TYPE_DEVICE_PROVIDER);
++GST_DEVICE_PROVIDER_REGISTER_DEFINE (aaudiodeviceprovider,
++    "aaudiodeviceprovider", GST_RANK_PRIMARY, GST_TYPE_AAUDIO_DEVICE_PROVIDER);
++
++/* The stream that probes the output never starts. */
++static aaudio_data_callback_result_t
++gst_aaudio_device_provider_on_data (AAudioStream * stream, void *user_data,
++    void *audio_data, int32_t num_frames)
++{
++  return AAUDIO_CALLBACK_RESULT_STOP;
++}
++
++static GList *
++gst_aaudio_device_provider_probe (GstDeviceProvider * provider)
++{
++  AAudioStreamBuilder *builder;
++  AAudioStream *stream;
++  aaudio_result_t res;
++  gint32 rate, channels;
++  GstCaps *caps;
++  GstStructure *properties;
++  GstDevice *device;
++
++  res = AAudio_createStreamBuilder (&builder);
++  if (res != AAUDIO_OK) {
++    GST_WARNING_OBJECT (provider, "Could not create a stream builder: %s",
++        AAudio_convertResultToText (res));
++    return NULL;
++  }
++
++  /* A low latency stream that asks for no rate or channels gets those of the
++   * output, and only a stream at that rate gets the output's fastest path. */
++  AAudioStreamBuilder_setDirection (builder, AAUDIO_DIRECTION_OUTPUT);
++  AAudioStreamBuilder_setPerformanceMode (builder,
++      AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
++  AAudioStreamBuilder_setDataCallback (builder,
++      gst_aaudio_device_provider_on_data, NULL);
++  res = AAudioStreamBuilder_openStream (builder, &stream);
++  AAudioStreamBuilder_delete (builder);
++  if (res != AAUDIO_OK) {
++    GST_WARNING_OBJECT (provider, "Could not open a stream: %s",
++        AAudio_convertResultToText (res));
++    return NULL;
++  }
++
++  rate = AAudioStream_getSampleRate (stream);
++  channels = AAudioStream_getChannelCount (stream);
++  GST_INFO_OBJECT (provider, "The default output, device %d, plays %d "
++      "channels at %d Hz", AAudioStream_getDeviceId (stream), channels, rate);
++  AAudioStream_close (stream);
++
++  /* What aaudiosink plays at that rate, two channels first. */
++  caps = gst_caps_new_empty ();
++  for (channels = CLAMP (channels, 1, 2); channels > 0; channels--) {
++    gchar *description = g_strdup_printf ("audio/x-raw, format = (string) "
++        GST_AAUDIO_FORMATS ", layout = (string) interleaved, rate = (int) %d, "
++        "channels = (int) %d", rate, channels);
++
++    gst_caps_append (caps, gst_caps_from_string (description));
++    g_free (description);
++  }
++
++  properties = gst_structure_new ("aaudio-proplist",
++      "device.api", G_TYPE_STRING, "aaudio",
++      "is-default", G_TYPE_BOOLEAN, TRUE, NULL);
++  device = g_object_new (GST_TYPE_AAUDIO_DEVICE, "display-name",
++      "Default output", "caps", caps, "device-class", "Audio/Sink",
++      "properties", properties, NULL);
++  gst_structure_free (properties);
++  gst_caps_unref (caps);
++
++  return g_list_append (NULL, device);
++}
++
++static void
++gst_aaudio_device_provider_class_init (GstAAudioDeviceProviderClass * klass)
++{
++  GstDeviceProviderClass *provider_class = GST_DEVICE_PROVIDER_CLASS (klass);
++
++  provider_class->probe = gst_aaudio_device_provider_probe;
++
++  gst_device_provider_class_set_static_metadata (provider_class,
++      "AAudio Device Provider", "Sink/Audio",
++      "Lists the default audio output of Android",
++      "Juan José Sánchez Penas <jjsanchez@igalia.com>");
++
++  GST_DEBUG_CATEGORY_INIT (gst_aaudio_device_provider_debug,
++      "aaudiodeviceprovider", 0, "AAudio device provider");
++}
++
++static void
++gst_aaudio_device_provider_init (GstAAudioDeviceProvider * self)
++{
++}
+diff --git a/sys/aaudio/gstaaudiodeviceprovider.h b/sys/aaudio/gstaaudiodeviceprovider.h
+new file mode 100644
+index 0000000..047f99e
+--- /dev/null
++++ b/sys/aaudio/gstaaudiodeviceprovider.h
+@@ -0,0 +1,37 @@
++/* GStreamer
++ * Copyright (C) 2026 Igalia, S.L.
++ *     Author: Juan José Sánchez Penas <jjsanchez@igalia.com>
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the
++ * Free Software Foundation, Inc., 51 Franklin St, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++#pragma once
++
++#include <gst/gst.h>
++
++G_BEGIN_DECLS
++
++#define GST_TYPE_AAUDIO_DEVICE (gst_aaudio_device_get_type ())
++G_DECLARE_FINAL_TYPE (GstAAudioDevice, gst_aaudio_device, GST, AAUDIO_DEVICE,
++    GstDevice);
++
++#define GST_TYPE_AAUDIO_DEVICE_PROVIDER (gst_aaudio_device_provider_get_type ())
++G_DECLARE_FINAL_TYPE (GstAAudioDeviceProvider, gst_aaudio_device_provider,
++    GST, AAUDIO_DEVICE_PROVIDER, GstDeviceProvider);
++
++GST_DEVICE_PROVIDER_REGISTER_DECLARE (aaudiodeviceprovider);
++
++G_END_DECLS
+diff --git a/sys/aaudio/gstaaudioplugin.c b/sys/aaudio/gstaaudioplugin.c
+index fea2fd3..6274e66 100644
+--- a/sys/aaudio/gstaaudioplugin.c
++++ b/sys/aaudio/gstaaudioplugin.c
+@@ -30,12 +30,18 @@
+ #include "config.h"
+ #endif
+ 
++#include "gstaaudiodeviceprovider.h"
+ #include "gstaaudiosink.h"
+ 
+ static gboolean
+ plugin_init (GstPlugin * plugin)
+ {
+-  return GST_ELEMENT_REGISTER (aaudiosink, plugin);
++  gboolean ret = FALSE;
++
++  ret |= GST_ELEMENT_REGISTER (aaudiosink, plugin);
++  ret |= GST_DEVICE_PROVIDER_REGISTER (aaudiodeviceprovider, plugin);
++
++  return ret;
+ }
+ 
+ GST_PLUGIN_DEFINE (GST_VERSION_MAJOR,
+diff --git a/sys/aaudio/meson.build b/sys/aaudio/meson.build
+index 86f2c9d..3cd1ce1 100644
+--- a/sys/aaudio/meson.build
++++ b/sys/aaudio/meson.build
+@@ -1,10 +1,12 @@
+ aaudio_sources = [
++  'gstaaudiodeviceprovider.c',
+   'gstaaudioplugin.c',
+   'gstaaudioringbuffer.c',
+   'gstaaudiosink.c',
+ ]
+ 
+ aaudio_headers = [
++  'gstaaudiodeviceprovider.h',
+   'gstaaudioringbuffer.h',
+   'gstaaudiosink.h',
+ ]
+-- 
+2.50.1 (Apple Git-155)
+

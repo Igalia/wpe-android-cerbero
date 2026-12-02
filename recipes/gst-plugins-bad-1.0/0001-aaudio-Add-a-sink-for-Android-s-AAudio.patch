@@ -1,0 +1,1650 @@
+From e75f1436c6c38d585d55a2eaa9dcba656f99c473 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Juan=20Jos=C3=A9=20S=C3=A1nchez=20Penas?=
+ <jjsanchez@igalia.com>
+Date: Mon, 30 Nov 2026 21:00:50 +0100
+Subject: [PATCH 1/2] aaudio: Add a sink for Android's AAudio
+
+The OpenSL ES sink never sets a performance mode, so Android uses its
+default, low latency, and plays media on an output that skips the
+device's effects and speaker tuning. OpenSL ES also cannot tell when
+audio reaches the speaker, so asking it for another output would put
+audio behind video.
+
+aaudiosink plays through AAudio, whose callback reads the ring buffer
+and takes no lock, and ranks above openslessink. The media.role field
+of its stream properties gives the stream an Android usage and content
+type, and its performance mode property picks the output: by default
+low latency for games, calls, Web Audio and buffer times under 100 ms,
+power saving otherwise. After a seek, the power saving output plays on
+later, as it fills its deeper buffer again: about 150 ms on a Pixel 7,
+also at each loop of a looping element.
+
+Its delay and latency come from AAudio's timestamps, kept per output,
+and follow Android when it moves the stream to another output. On a
+seek, or when Android loses the output, a new stream opens on another
+thread, instead of AAudio's flush, which on the path most streams take
+leaves AAudio without timestamps for seconds and then gives wrong ones.
+---
+ meson.options                    |    1 +
+ sys/aaudio/gstaaudioplugin.c     |   45 ++
+ sys/aaudio/gstaaudioringbuffer.c | 1017 ++++++++++++++++++++++++++++++
+ sys/aaudio/gstaaudioringbuffer.h |   34 +
+ sys/aaudio/gstaaudiosink.c       |  354 +++++++++++
+ sys/aaudio/gstaaudiosink.h       |   43 ++
+ sys/aaudio/meson.build           |   54 ++
+ sys/meson.build                  |    1 +
+ 8 files changed, 1549 insertions(+)
+ create mode 100644 subprojects/gst-plugins-bad/sys/aaudio/gstaaudioplugin.c
+ create mode 100644 subprojects/gst-plugins-bad/sys/aaudio/gstaaudioringbuffer.c
+ create mode 100644 subprojects/gst-plugins-bad/sys/aaudio/gstaaudioringbuffer.h
+ create mode 100644 subprojects/gst-plugins-bad/sys/aaudio/gstaaudiosink.c
+ create mode 100644 subprojects/gst-plugins-bad/sys/aaudio/gstaaudiosink.h
+ create mode 100644 subprojects/gst-plugins-bad/sys/aaudio/meson.build
+
+diff --git a/meson.options b/meson.options
+index 0bd4977..5869cc6 100644
+--- a/meson.options
++++ b/meson.options
+@@ -85,6 +85,7 @@ option('wayland', type : 'feature', value : 'auto', description : 'Wayland plugi
+ option('x11', type : 'feature', value : 'auto', description : 'X11 support in Vulkan, GL and rfb plugins')
+ 
+ # Feature options for plugins that need external deps
++option('aaudio', type : 'feature', value : 'auto', description : 'AAudio audio sink plugin for Android')
+ option('aes', type : 'feature', value : 'auto', description : 'AES encryption/decryption plugin')
+ option('aja', type : 'feature', value : 'auto', description : 'AJA audio/video source/sink plugin')
+ option('aom', type : 'feature', value : 'auto', description : 'AOM AV1 video codec plugin')
+diff --git a/sys/aaudio/gstaaudioplugin.c b/sys/aaudio/gstaaudioplugin.c
+new file mode 100644
+index 0000000..fea2fd3
+--- /dev/null
++++ b/sys/aaudio/gstaaudioplugin.c
+@@ -0,0 +1,45 @@
++/* GStreamer
++ * Copyright (C) 2026 Igalia, S.L.
++ *     Author: Juan José Sánchez Penas <jjsanchez@igalia.com>
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the
++ * Free Software Foundation, Inc., 51 Franklin St, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++/**
++ * plugin-aaudio:
++ *
++ * Audio elements for Android, built on AAudio.
++ *
++ * Since: 1.30
++ */
++
++#ifdef HAVE_CONFIG_H
++#include "config.h"
++#endif
++
++#include "gstaaudiosink.h"
++
++static gboolean
++plugin_init (GstPlugin * plugin)
++{
++  return GST_ELEMENT_REGISTER (aaudiosink, plugin);
++}
++
++GST_PLUGIN_DEFINE (GST_VERSION_MAJOR,
++    GST_VERSION_MINOR,
++    aaudio,
++    "AAudio audio elements for Android",
++    plugin_init, VERSION, "LGPL", GST_PACKAGE_NAME, GST_PACKAGE_ORIGIN)
+diff --git a/sys/aaudio/gstaaudioringbuffer.c b/sys/aaudio/gstaaudioringbuffer.c
+new file mode 100644
+index 0000000..56a5205
+--- /dev/null
++++ b/sys/aaudio/gstaaudioringbuffer.c
+@@ -0,0 +1,1017 @@
++/* GStreamer
++ * Copyright (C) 2026 Igalia, S.L.
++ *     Author: Juan José Sánchez Penas <jjsanchez@igalia.com>
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the
++ * Free Software Foundation, Inc., 51 Franklin St, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++/* The ring buffer of aaudiosink. AAudio's data callback reads the audio from
++ * it, as AAudio recommends and as Android needs for its fastest outputs.
++ *
++ * The data callback runs on a real time thread and takes no lock, as AAudio
++ * asks. It reads, clears and advances the segments with the ring buffer's own
++ * functions, which take none either. Pausing or closing a low latency stream
++ * waits for its data callback, and GStreamer pauses with the ring buffer's
++ * object lock held, so a data callback that took that lock could deadlock.
++ *
++ * The other threads start, pause and close the stream, and ask for the delay,
++ * with the ring buffer's lock. Opening a stream can take hundreds of
++ * milliseconds, and the threads that read the clock ask for the delay, so a
++ * stream that replaces another, after a flush or when Android lost the
++ * device, opens on a thread of GStreamer's without any lock. Only acquire()
++ * opens one in place, as it needs the stream to size the ring buffer. */
++
++#ifdef HAVE_CONFIG_H
++#include "config.h"
++#endif
++
++#include "gstaaudioringbuffer.h"
++#include "gstaaudiosink.h"
++
++#include <aaudio/AAudio.h>
++#include <string.h>
++#include <time.h>
++
++GST_DEBUG_CATEGORY_EXTERN (gst_aaudio_sink_debug);
++#define GST_CAT_DEFAULT gst_aaudio_sink_debug
++
++/* The latency of an output in a performance mode. */
++typedef struct
++{
++  gint32 device;
++  aaudio_performance_mode_t mode;
++  GstClockTime latency;
++} GstAAudioOutput;
++
++/* The latency measured on each output, for the whole process. Applications
++ * such as browsers make a sink for each media element, and a new stream has
++ * no timestamp for a while, so a new stream starts from what the others
++ * measured. The latency climbs and falls by up to a burst as AAudio takes the
++ * audio in bursts, so an output's is the highest of its last two windows of a
++ * few seconds: a sample taken as Android moved the stream does not stay. */
++#define MAX_OUTPUTS 8
++#define LATENCY_WINDOW (5 * GST_SECOND)
++
++typedef struct
++{
++  gint32 device;
++  aaudio_performance_mode_t mode;
++  GstClockTime peak;
++  GstClockTime previous_peak;
++  gint64 window_start;
++} GstAAudioOutputLatency;
++
++static GMutex outputs_lock;
++static GstAAudioOutputLatency outputs[MAX_OUTPUTS];
++static guint n_outputs;
++
++/* Called with outputs_lock. */
++static guint
++outputs_find (const GstAAudioOutput * output)
++{
++  guint i;
++
++  for (i = 0; i < n_outputs; i++) {
++    if (outputs[i].device == output->device && outputs[i].mode == output->mode)
++      break;
++  }
++  return i;
++}
++
++/* Fills in the output's latency, and gives whether it was measured before. */
++static gboolean
++output_latency_lookup (GstAAudioOutput * output)
++{
++  gboolean found;
++  guint i;
++
++  g_mutex_lock (&outputs_lock);
++  i = outputs_find (output);
++  found = i < n_outputs;
++  output->latency = found ? MAX (outputs[i].peak, outputs[i].previous_peak) : 0;
++  g_mutex_unlock (&outputs_lock);
++  return found;
++}
++
++/* Adds a latency measured at a time, and fills in the output's latency. */
++static void
++output_latency_add (GstAAudioOutput * output, GstClockTime latency, gint64 now)
++{
++  GstAAudioOutputLatency *entry;
++  guint i;
++
++  g_mutex_lock (&outputs_lock);
++  i = outputs_find (output);
++  if (i == n_outputs) {
++    /* A full table forgets its oldest entry. */
++    if (i == MAX_OUTPUTS) {
++      memmove (outputs, outputs + 1, sizeof (outputs[0]) * (MAX_OUTPUTS - 1));
++      i = MAX_OUTPUTS - 1;
++    } else {
++      n_outputs++;
++    }
++    outputs[i].device = output->device;
++    outputs[i].mode = output->mode;
++    outputs[i].peak = outputs[i].previous_peak = 0;
++    outputs[i].window_start = now;
++  }
++
++  entry = &outputs[i];
++  if (now - entry->window_start >= LATENCY_WINDOW) {
++    /* A window that ended long ago no longer counts. */
++    entry->previous_peak = now - entry->window_start < 2 * LATENCY_WINDOW ?
++        entry->peak : 0;
++    entry->peak = 0;
++    entry->window_start = now;
++  }
++  entry->peak = MAX (entry->peak, latency);
++  output->latency = MAX (entry->peak, entry->previous_peak);
++  g_mutex_unlock (&outputs_lock);
++}
++
++/* The ring buffer of each stream, by the ID it has for its error callback,
++ * which on Android's legacy path can come from a thread that closing the
++ * stream does not wait for. */
++static GMutex streams_lock;
++static GHashTable *streams;
++static guint last_stream_id;
++
++static guint
++streams_new_id (void)
++{
++  guint id;
++
++  g_mutex_lock (&streams_lock);
++  if (++last_stream_id == 0)
++    ++last_stream_id;
++  id = last_stream_id;
++  g_mutex_unlock (&streams_lock);
++  return id;
++}
++
++static void
++streams_free_ref (gpointer ref)
++{
++  g_weak_ref_clear (ref);
++  g_free (ref);
++}
++
++static void
++streams_add (guint id, gpointer ring_buffer)
++{
++  GWeakRef *ref = g_new0 (GWeakRef, 1);
++
++  g_weak_ref_init (ref, ring_buffer);
++  g_mutex_lock (&streams_lock);
++  if (!streams)
++    streams = g_hash_table_new_full (NULL, NULL, NULL, streams_free_ref);
++  g_hash_table_insert (streams, GUINT_TO_POINTER (id), ref);
++  g_mutex_unlock (&streams_lock);
++}
++
++static void
++streams_remove (guint id)
++{
++  g_mutex_lock (&streams_lock);
++  if (streams)
++    g_hash_table_remove (streams, GUINT_TO_POINTER (id));
++  g_mutex_unlock (&streams_lock);
++}
++
++/* Gives a reference to the ring buffer of an open stream, or NULL. */
++static gpointer
++streams_get (guint id)
++{
++  GWeakRef *ref;
++  gpointer ring_buffer = NULL;
++
++  g_mutex_lock (&streams_lock);
++  ref = streams ? g_hash_table_lookup (streams, GUINT_TO_POINTER (id)) : NULL;
++  if (ref)
++    ring_buffer = g_weak_ref_get (ref);
++  g_mutex_unlock (&streams_lock);
++  return ring_buffer;
++}
++
++/* What a stream asks of AAudio. */
++typedef struct
++{
++  aaudio_format_t format;
++  gint rate;
++  gint channels;
++  gint segment_frames;
++  gint segtotal;
++  aaudio_usage_t usage;
++  aaudio_content_type_t content_type;
++  aaudio_performance_mode_t mode;
++  gboolean allocated;
++} GstAAudioStreamConfig;
++
++/* A stream that AAudio opened, and what it gave. */
++typedef struct
++{
++  AAudioStream *stream;
++  guint id;
++  GstAAudioOutput output;
++  gint32 buffer_frames;
++} GstAAudioStream;
++
++struct _GstAAudioRingBuffer
++{
++  GstAudioRingBuffer parent;
++
++  /* Taken by the threads that start, pause or close the stream, or that ask
++   * for the delay. The data callback never takes it. */
++  GMutex lock;
++  AAudioStream *stream;
++  guint stream_id;
++  /* The ID of the stream that a thread of GStreamer's opens to replace the
++   * last one, or 0. */
++  guint pending_id;
++  /* What every stream asks of AAudio, from acquire() to release(). */
++  aaudio_usage_t usage;
++  aaudio_content_type_t content_type;
++  aaudio_performance_mode_t requested_mode;
++  /* Whether the stream was started and not paused since. */
++  gboolean started;
++  /* When the stream last started, in the monotonic clock: timestamps from
++   * before are stale. */
++  gint64 start_time;
++  /* The output of the stream, with its latency, which stands in while the
++   * stream has no timestamp. */
++  GstAAudioOutput output;
++  /* Whether the output was measured long enough to know its latency, and if
++   * not, when the stream got its first timestamp, in the monotonic clock, or
++   * 0. */
++  gboolean latency_known;
++  gint64 first_timestamp;
++  /* AAudio's buffer of the stream, in frames. */
++  gint32 buffer_frames;
++  /* What AAudio's buffer and the output added to the latency of the ring
++   * buffer's spec when it was last set, and whether a new one waits. */
++  GstClockTime reported_latency;
++  gboolean report_pending;
++
++  /* Kept by the data callback while a stream runs, and by the other threads
++   * while none does: the segment it reads, and the bytes of it that it gave
++   * AAudio. */
++  gint segment;
++  gint segoffset;
++  /* For the other threads to read atomically: the frames the data callback
++   * gave the stream, silence included, and those it gave from the ring
++   * buffer. Both wrap around. */
++  gint frames_given;
++  gint frames_read;
++};
++
++#define gst_aaudio_ring_buffer_parent_class parent_class
++G_DEFINE_TYPE (GstAAudioRingBuffer, gst_aaudio_ring_buffer,
++    GST_TYPE_AUDIO_RING_BUFFER);
++
++static const gchar *
++performance_mode_name (aaudio_performance_mode_t mode)
++{
++  switch (mode) {
++    case AAUDIO_PERFORMANCE_MODE_NONE:
++      return "none";
++    case AAUDIO_PERFORMANCE_MODE_POWER_SAVING:
++      return "power saving";
++    case AAUDIO_PERFORMANCE_MODE_LOW_LATENCY:
++      return "low latency";
++    default:
++      return "other";
++  }
++}
++
++/* In the clock that AAudioStream_getTimestamp() is asked for. */
++static gint64
++monotonic_time (void)
++{
++  struct timespec now;
++
++  clock_gettime (CLOCK_MONOTONIC, &now);
++  return GST_TIMESPEC_TO_TIME (now);
++}
++
++/* Runs on AAudio's real time thread: it must not wait or take a lock. Silence
++ * is zeros in both formats. */
++static aaudio_data_callback_result_t
++gst_aaudio_ring_buffer_on_data (AAudioStream * stream, void *user_data,
++    void *audio_data, int32_t num_frames)
++{
++  GstAudioRingBuffer *rb = GST_AUDIO_RING_BUFFER_CAST (user_data);
++  GstAAudioRingBuffer *self = (GstAAudioRingBuffer *) user_data;
++  gint bpf = GST_AUDIO_INFO_BPF (&rb->spec.info);
++  guint8 *out = audio_data;
++  gint left = num_frames * bpf;
++
++  /* Before the frames from the ring buffer are counted, for delay(). */
++  g_atomic_int_add (&self->frames_given, num_frames);
++
++  while (left > 0) {
++    guint8 *data;
++    gint len, n;
++
++    /* Fails while the ring buffer does not play. In pull mode, which
++     * aaudiosink refuses, it would pull from upstream. */
++    if (!gst_audio_ring_buffer_prepare_read (rb, &self->segment, &data, &len)) {
++      memset (out, 0, left);
++      break;
++    }
++
++    n = MIN (len - self->segoffset, left);
++    memcpy (out, data + self->segoffset, n);
++    out += n;
++    left -= n;
++    self->segoffset += n;
++    /* Before the segment advances, for delay(). */
++    g_atomic_int_add (&self->frames_read, n / bpf);
++
++    if (self->segoffset == len) {
++      gst_audio_ring_buffer_clear (rb, self->segment);
++      self->segoffset = 0;
++      gst_audio_ring_buffer_advance (rb, 1);
++    }
++  }
++
++  return AAUDIO_CALLBACK_RESULT_CONTINUE;
++}
++
++/* Runs on a thread of GStreamer's, which holds no lock that a handler of the
++ * message could need. */
++static void
++gst_aaudio_ring_buffer_post_error_async (GstObject * object, gpointer error)
++{
++  GstObject *sink = gst_object_get_parent (object);
++
++  if (sink) {
++    GST_ELEMENT_ERROR (sink, RESOURCE, OPEN_WRITE, (NULL), ("%s",
++            (gchar *) error));
++    gst_object_unref (sink);
++  } else {
++    GST_ERROR_OBJECT (object, "%s", (gchar *) error);
++  }
++  g_free (error);
++}
++
++/* Takes the error. The ring buffer's methods run with its object lock. */
++static void
++gst_aaudio_ring_buffer_post_error (GstAAudioRingBuffer * self, gchar * error)
++{
++  gst_object_call_async (GST_OBJECT_CAST (self),
++      gst_aaudio_ring_buffer_post_error_async, error);
++}
++
++static void gst_aaudio_ring_buffer_on_error (AAudioStream * stream,
++    void *user_data, aaudio_result_t error);
++
++static gboolean
++gst_aaudio_ring_buffer_get_config (GstAAudioRingBuffer * self,
++    const GstAudioRingBufferSpec * spec, GstAAudioStreamConfig * config,
++    gchar ** error)
++{
++  const GstAudioInfo *info = &spec->info;
++
++  switch (GST_AUDIO_INFO_FORMAT (info)) {
++    case GST_AUDIO_FORMAT_S16:
++      config->format = AAUDIO_FORMAT_PCM_I16;
++      break;
++    case GST_AUDIO_FORMAT_F32:
++      config->format = AAUDIO_FORMAT_PCM_FLOAT;
++      break;
++    default:
++      *error = g_strdup_printf ("AAudio cannot play %s",
++          GST_AUDIO_INFO_NAME (info));
++      return FALSE;
++  }
++
++  config->rate = GST_AUDIO_INFO_RATE (info);
++  config->channels = GST_AUDIO_INFO_CHANNELS (info);
++  config->segment_frames = spec->segsize / GST_AUDIO_INFO_BPF (info);
++  config->segtotal = spec->segtotal;
++  config->usage = self->usage;
++  config->content_type = self->content_type;
++  config->mode = self->requested_mode;
++  config->allocated = GST_AUDIO_RING_BUFFER_CAST (self)->memory != NULL;
++  return TRUE;
++}
++
++/* Takes no lock, as opening can take hundreds of milliseconds. */
++static gboolean
++gst_aaudio_ring_buffer_open_stream (GstAAudioRingBuffer * self,
++    const GstAAudioStreamConfig * config, GstAAudioStream * opened,
++    gchar ** error)
++{
++  AAudioStreamBuilder *builder;
++  AAudioStream *stream;
++  aaudio_result_t res;
++  gint32 burst, size, min_size;
++
++  res = AAudio_createStreamBuilder (&builder);
++  if (res != AAUDIO_OK) {
++    *error = g_strdup_printf ("Could not create a stream builder: %s",
++        AAudio_convertResultToText (res));
++    return FALSE;
++  }
++
++  opened->id = streams_new_id ();
++  AAudioStreamBuilder_setDirection (builder, AAUDIO_DIRECTION_OUTPUT);
++  AAudioStreamBuilder_setSharingMode (builder, AAUDIO_SHARING_MODE_SHARED);
++  AAudioStreamBuilder_setFormat (builder, config->format);
++  AAudioStreamBuilder_setChannelCount (builder, config->channels);
++  /* AAudio opens an exact rate or fails. */
++  AAudioStreamBuilder_setSampleRate (builder, config->rate);
++  AAudioStreamBuilder_setPerformanceMode (builder, config->mode);
++  /* From Android 9, the output and its effects follow what the stream plays.
++   * Builds for older versions still use them where they exist. */
++  if (__builtin_available (android 28, *)) {
++    AAudioStreamBuilder_setUsage (builder, config->usage);
++    AAudioStreamBuilder_setContentType (builder, config->content_type);
++  }
++  AAudioStreamBuilder_setDataCallback (builder,
++      gst_aaudio_ring_buffer_on_data, self);
++  AAudioStreamBuilder_setErrorCallback (builder,
++      gst_aaudio_ring_buffer_on_error, GUINT_TO_POINTER (opened->id));
++
++  res = AAudioStreamBuilder_openStream (builder, &stream);
++  AAudioStreamBuilder_delete (builder);
++  if (res != AAUDIO_OK) {
++    *error = g_strdup_printf ("Could not open a stream of %d channels at "
++        "%d Hz: %s", config->channels, config->rate,
++        AAudio_convertResultToText (res));
++    return FALSE;
++  }
++
++  /* The latency belongs to the output and its mode: plugging in headphones,
++   * for example, changes it. */
++  opened->stream = stream;
++  opened->output.device = AAudioStream_getDeviceId (stream);
++  opened->output.mode = AAudioStream_getPerformanceMode (stream);
++  burst = AAudioStream_getFramesPerBurst (stream);
++
++  /* The data callback fills AAudio's buffer from the ring buffer, and AAudio
++   * fills all of it as soon as the stream starts, so AAudio's buffer has to
++   * fit in the ring buffer with two segments left for the writer. A low
++   * latency stream wants less still. But AAudio needs two bursts, or three
++   * for the small bursts some devices use, to play without gaps: acquire()
++   * grows the ring buffer for them if needed. */
++  size = AAudioStream_getBufferSizeInFrames (stream);
++  min_size = burst * (burst < 128 ? 3 : 2);
++  if (opened->output.mode == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY)
++    size = min_size;
++  if (config->segtotal > 2)
++    size = MIN (size, (config->segtotal - 2) * config->segment_frames);
++  AAudioStream_setBufferSizeInFrames (stream, MAX (size, min_size));
++  opened->buffer_frames = AAudioStream_getBufferSizeInFrames (stream);
++
++  /* Once acquire() allocated the ring buffer, as when a stream replaces a
++   * lost one, a bigger AAudio buffer only leaves a gap as the stream starts.
++   * But each burst has to fit in the ring buffer with a segment left for the
++   * writer. */
++  if (config->allocated && burst > (config->segtotal - 1) *
++      config->segment_frames)
++    GST_WARNING_OBJECT (self, "AAudio's bursts of %d frames do not fit in "
++        "the ring buffer of %d frames, whose writer will fall behind", burst,
++        config->segtotal * config->segment_frames);
++
++  GST_INFO_OBJECT (self, "Opened a stream of %d channels at %d Hz with %s "
++      "performance (asked for %s), usage %d, content type %d, device %d, "
++      "bursts of %d frames, buffer of %d frames of %d", config->channels,
++      config->rate, performance_mode_name (opened->output.mode),
++      performance_mode_name (config->mode), config->usage,
++      config->content_type, opened->output.device, burst,
++      opened->buffer_frames, AAudioStream_getBufferCapacityInFrames (stream));
++  return TRUE;
++}
++
++/* Called with the lock, before the stream starts. */
++static void
++gst_aaudio_ring_buffer_set_stream (GstAAudioRingBuffer * self,
++    const GstAAudioStream * opened)
++{
++  self->stream = opened->stream;
++  self->stream_id = opened->id;
++  self->output = opened->output;
++  self->latency_known = output_latency_lookup (&self->output);
++  self->first_timestamp = 0;
++  self->buffer_frames = opened->buffer_frames;
++  g_atomic_int_set (&self->frames_given, 0);
++  streams_add (opened->id, self);
++}
++
++/* Called with the lock. Drops the audio that the stream has not played.
++ * Closing waits for the data callback, which takes no lock. */
++static void
++gst_aaudio_ring_buffer_close_stream (GstAAudioRingBuffer * self)
++{
++  if (!self->stream)
++    return;
++
++  streams_remove (self->stream_id);
++  AAudioStream_close (self->stream);
++  self->stream = NULL;
++  self->stream_id = 0;
++  self->started = FALSE;
++
++  /* The next stream starts at the next segment. */
++  if (self->segoffset > 0) {
++    GstAudioRingBuffer *rb = GST_AUDIO_RING_BUFFER_CAST (self);
++    gint bpf = GST_AUDIO_INFO_BPF (&rb->spec.info);
++
++    gst_audio_ring_buffer_clear (rb, self->segment);
++    g_atomic_int_add (&self->frames_read,
++        (rb->spec.segsize - self->segoffset) / bpf);
++    self->segoffset = 0;
++    gst_audio_ring_buffer_advance (rb, 1);
++  }
++}
++
++static void gst_aaudio_ring_buffer_open_async (GstObject * object,
++    gpointer user_data);
++
++/* Called with the lock. Drops what the stream has, and has a thread of
++ * GStreamer's open a new one, which starts if the ring buffer plays. */
++static void
++gst_aaudio_ring_buffer_replace_stream (GstAAudioRingBuffer * self)
++{
++  gst_aaudio_ring_buffer_close_stream (self);
++  self->pending_id = streams_new_id ();
++  gst_object_call_async (GST_OBJECT_CAST (self),
++      gst_aaudio_ring_buffer_open_async, GUINT_TO_POINTER (self->pending_id));
++}
++
++/* Called with the lock. A stream that does not start, as when Android lost
++ * it during a pause, is replaced if replace is set, and gives an error
++ * otherwise. */
++static void
++gst_aaudio_ring_buffer_start_stream (GstAAudioRingBuffer * self,
++    gboolean replace, gchar ** error)
++{
++  aaudio_result_t res;
++
++  if (self->started || !self->stream)
++    return;
++
++  res = AAudioStream_requestStart (self->stream);
++  if (res != AAUDIO_OK) {
++    if (replace) {
++      GST_INFO_OBJECT (self, "Could not start the stream (%s), opening a new "
++          "one", AAudio_convertResultToText (res));
++      gst_aaudio_ring_buffer_replace_stream (self);
++    } else {
++      *error = g_strdup_printf ("Could not start a stream: %s",
++          AAudio_convertResultToText (res));
++    }
++    return;
++  }
++
++  self->started = TRUE;
++  self->start_time = monotonic_time ();
++}
++
++/* Runs on a thread of GStreamer's, without the lock while AAudio opens the
++ * stream. */
++static void
++gst_aaudio_ring_buffer_open_async (GstObject * object, gpointer user_data)
++{
++  GstAudioRingBuffer *rb = GST_AUDIO_RING_BUFFER_CAST (object);
++  GstAAudioRingBuffer *self = GST_AAUDIO_RING_BUFFER (object);
++  guint pending_id = GPOINTER_TO_UINT (user_data);
++  GstAAudioStreamConfig config;
++  GstAAudioStream opened = { NULL, };
++  gchar *error = NULL;
++  gboolean res;
++
++  /* Unless the ring buffer was released, or the stream replaced again, since:
++   * then its spec may be changing. */
++  g_mutex_lock (&self->lock);
++  res = self->pending_id == pending_id &&
++      gst_aaudio_ring_buffer_get_config (self, &rb->spec, &config, &error);
++  g_mutex_unlock (&self->lock);
++
++  if (res)
++    res = gst_aaudio_ring_buffer_open_stream (self, &config, &opened, &error);
++
++  g_mutex_lock (&self->lock);
++  if (self->pending_id == pending_id) {
++    self->pending_id = 0;
++    if (res) {
++      gst_aaudio_ring_buffer_set_stream (self, &opened);
++      opened.stream = NULL;
++      if (g_atomic_int_get (&rb->state) == GST_AUDIO_RING_BUFFER_STATE_STARTED)
++        gst_aaudio_ring_buffer_start_stream (self, FALSE, &error);
++    }
++  } else {
++    g_clear_pointer (&error, g_free);
++  }
++  g_mutex_unlock (&self->lock);
++
++  /* A stream that nothing wants any more. */
++  if (opened.stream)
++    AAudioStream_close (opened.stream);
++  if (error)
++    gst_aaudio_ring_buffer_post_error_async (object, error);
++}
++
++/* Runs on a thread of GStreamer's: AAudio asks for a lost stream to be closed
++ * and opened again on another thread than its callbacks'. */
++static void
++gst_aaudio_ring_buffer_reopen (GstObject * object, gpointer user_data)
++{
++  GstAAudioRingBuffer *self = GST_AAUDIO_RING_BUFFER (object);
++
++  g_mutex_lock (&self->lock);
++  /* Unless the stream was closed since. */
++  if (self->stream_id == GPOINTER_TO_UINT (user_data)) {
++    GST_INFO_OBJECT (self, "Opening a new stream for the lost one");
++    gst_aaudio_ring_buffer_replace_stream (self);
++  }
++  g_mutex_unlock (&self->lock);
++}
++
++static void
++gst_aaudio_ring_buffer_on_error (AAudioStream * stream, void *user_data,
++    aaudio_result_t error)
++{
++  GstAAudioRingBuffer *self = streams_get (GPOINTER_TO_UINT (user_data));
++
++  /* Errors of a stream that was closed don't matter. */
++  if (!self)
++    return;
++
++  /* Most often the device went away, for example headphones were
++   * unplugged. */
++  GST_WARNING_OBJECT (self, "Stream error: %s",
++      AAudio_convertResultToText (error));
++  gst_object_call_async (GST_OBJECT_CAST (self),
++      gst_aaudio_ring_buffer_reopen, user_data);
++  gst_object_unref (self);
++}
++
++/* Called with the lock. What AAudio's buffer and the output add to the
++ * latency. */
++static GstClockTime
++gst_aaudio_ring_buffer_device_latency (GstAAudioRingBuffer * self, gint rate)
++{
++  return GST_FRAMES_TO_CLOCK_TIME (self->buffer_frames, rate) +
++      self->output.latency;
++}
++
++/* Called with the lock. Audio leaves the ring buffer, then AAudio's buffer,
++ * then the output: live sources need to know about all three to stay
++ * ahead. */
++static gint
++gst_aaudio_ring_buffer_seglatency (GstAAudioRingBuffer * self,
++    const GstAudioRingBufferSpec * spec)
++{
++  gint rate = GST_AUDIO_INFO_RATE (&spec->info);
++  GstClockTime segment = GST_FRAMES_TO_CLOCK_TIME (spec->segsize /
++      GST_AUDIO_INFO_BPF (&spec->info), rate);
++
++  self->reported_latency = gst_aaudio_ring_buffer_device_latency (self, rate);
++  return spec->segtotal + (self->reported_latency + segment - 1) / segment;
++}
++
++/* Runs on a thread of GStreamer's, as delay() may run with the sink's object
++ * lock held. The sink reads the latency of the spec with that lock, which
++ * comes before the ring buffer's own. */
++static void
++gst_aaudio_ring_buffer_report_latency (GstObject * object, gpointer user_data)
++{
++  GstAudioRingBuffer *rb = GST_AUDIO_RING_BUFFER (object);
++  GstAAudioRingBuffer *self = GST_AAUDIO_RING_BUFFER (object);
++  GstObject *sink = gst_object_get_parent (object);
++  gint seglatency = 0;
++
++  if (sink)
++    GST_OBJECT_LOCK (sink);
++  g_mutex_lock (&self->lock);
++  self->report_pending = FALSE;
++  /* Unless the ring buffer was released since. */
++  if (sink && self->stream) {
++    seglatency = gst_aaudio_ring_buffer_seglatency (self, &rb->spec);
++    if (seglatency == rb->spec.seglatency)
++      seglatency = 0;
++    else
++      rb->spec.seglatency = seglatency;
++  }
++  g_mutex_unlock (&self->lock);
++  if (!sink)
++    return;
++  GST_OBJECT_UNLOCK (sink);
++
++  if (seglatency) {
++    GST_INFO_OBJECT (self, "The latency is now %d segments", seglatency);
++    gst_element_post_message (GST_ELEMENT_CAST (sink),
++        gst_message_new_latency (sink));
++  }
++  gst_object_unref (sink);
++}
++
++/* Called with the lock, with the output latency of a timestamp. */
++static void
++gst_aaudio_ring_buffer_measured (GstAAudioRingBuffer * self,
++    GstClockTime latency)
++{
++  GstAudioRingBufferSpec *spec = &GST_AUDIO_RING_BUFFER_CAST (self)->spec;
++  gint rate = GST_AUDIO_INFO_RATE (&spec->info);
++  gint64 now = monotonic_time ();
++  gint32 device = AAudioStream_getDeviceId (self->stream);
++  GstClockTime segment, device_latency;
++
++  /* Android moves some streams to another output by itself, as when
++   * headphones are plugged in, and the latency belongs to the output that
++   * plays. */
++  if (device != self->output.device) {
++    GST_INFO_OBJECT (self, "The stream moved from device %d to %d",
++        self->output.device, device);
++    self->output.device = device;
++    self->latency_known = output_latency_lookup (&self->output);
++    self->first_timestamp = 0;
++  }
++
++  output_latency_add (&self->output, latency, now);
++
++  /* On an output not measured before, the highest has been seen after a
++   * second. */
++  if (!self->latency_known) {
++    if (!self->first_timestamp)
++      self->first_timestamp = now;
++    if (now - self->first_timestamp < GST_SECOND)
++      return;
++    self->latency_known = TRUE;
++  }
++
++  /* Live sources need to know when the latency moved by more than a segment,
++   * as when headphones were plugged in. */
++  if (self->report_pending)
++    return;
++
++  segment = GST_FRAMES_TO_CLOCK_TIME (spec->segsize /
++      GST_AUDIO_INFO_BPF (&spec->info), rate);
++  device_latency = gst_aaudio_ring_buffer_device_latency (self, rate);
++  if (device_latency > self->reported_latency + segment ||
++      device_latency + segment < self->reported_latency) {
++    self->report_pending = TRUE;
++    gst_object_call_async (GST_OBJECT_CAST (self),
++        gst_aaudio_ring_buffer_report_latency, NULL);
++  }
++}
++
++static gboolean
++gst_aaudio_ring_buffer_acquire (GstAudioRingBuffer * rb,
++    GstAudioRingBufferSpec * spec)
++{
++  GstAAudioRingBuffer *self = GST_AAUDIO_RING_BUFFER (rb);
++  GstAAudioSink *sink = GST_AAUDIO_SINK (GST_OBJECT_PARENT (rb));
++  gint segment_frames = spec->segsize / GST_AUDIO_INFO_BPF (&spec->info);
++  aaudio_usage_t usage;
++  aaudio_content_type_t content_type;
++  aaudio_performance_mode_t mode;
++  GstAAudioStreamConfig config;
++  GstAAudioStream opened;
++  gchar *error = NULL;
++  gboolean res;
++  gint segtotal;
++
++  /* Before the lock: it takes the sink's object lock. */
++  gst_aaudio_sink_stream_config (sink, spec->buffer_time, &usage,
++      &content_type, &mode);
++
++  g_mutex_lock (&self->lock);
++  self->usage = usage;
++  self->content_type = content_type;
++  self->requested_mode = mode;
++  res = gst_aaudio_ring_buffer_get_config (self, spec, &config, &error);
++  g_mutex_unlock (&self->lock);
++
++  /* No stream runs before acquire() returns, and it needs the stream to size
++   * the ring buffer, so the stream opens here. */
++  if (res)
++    res = gst_aaudio_ring_buffer_open_stream (self, &config, &opened, &error);
++  if (!res) {
++    gst_aaudio_ring_buffer_post_error (self, error);
++    return FALSE;
++  }
++
++  g_mutex_lock (&self->lock);
++  gst_aaudio_ring_buffer_set_stream (self, &opened);
++
++  /* AAudio may not take a buffer as small as the ring buffer asks for, and
++   * then the ring buffer grows to hold AAudio's and two segments more. */
++  segtotal = (self->buffer_frames + segment_frames - 1) / segment_frames + 2;
++  if (spec->segtotal < segtotal) {
++    GST_INFO_OBJECT (self, "Growing the ring buffer from %d to %d segments "
++        "to hold AAudio's buffer of %d frames", spec->segtotal, segtotal,
++        self->buffer_frames);
++    spec->segtotal = segtotal;
++  }
++  spec->seglatency = gst_aaudio_ring_buffer_seglatency (self, spec);
++  g_mutex_unlock (&self->lock);
++
++  rb->size = spec->segtotal * spec->segsize;
++  rb->memory = g_malloc0 (rb->size);
++
++  /* The ring buffer counts its segments from zero again. No data callback
++   * runs before start(). */
++  self->segment = 0;
++  self->segoffset = 0;
++  g_atomic_int_set (&self->frames_read, 0);
++
++  return TRUE;
++}
++
++static gboolean
++gst_aaudio_ring_buffer_release (GstAudioRingBuffer * rb)
++{
++  GstAAudioRingBuffer *self = GST_AAUDIO_RING_BUFFER (rb);
++
++  g_mutex_lock (&self->lock);
++  /* A stream still being opened is closed once open. */
++  self->pending_id = 0;
++  gst_aaudio_ring_buffer_close_stream (self);
++  g_mutex_unlock (&self->lock);
++
++  g_clear_pointer (&rb->memory, g_free);
++  rb->size = 0;
++  return TRUE;
++}
++
++/* A stream being opened starts once open. */
++static gboolean
++gst_aaudio_ring_buffer_start (GstAudioRingBuffer * rb)
++{
++  GstAAudioRingBuffer *self = GST_AAUDIO_RING_BUFFER (rb);
++
++  g_mutex_lock (&self->lock);
++  /* After a stream failed to open, another try. */
++  if (!self->stream && !self->pending_id)
++    gst_aaudio_ring_buffer_replace_stream (self);
++  else
++    gst_aaudio_ring_buffer_start_stream (self, TRUE, NULL);
++  g_mutex_unlock (&self->lock);
++
++  return TRUE;
++}
++
++/* Keeps the queued audio, which plays when the stream starts again. */
++static gboolean
++gst_aaudio_ring_buffer_pause (GstAudioRingBuffer * rb)
++{
++  GstAAudioRingBuffer *self = GST_AAUDIO_RING_BUFFER (rb);
++  aaudio_result_t res;
++
++  g_mutex_lock (&self->lock);
++  if (self->started) {
++    /* A stream lost meanwhile fails here, and the next start replaces it. */
++    res = AAudioStream_requestPause (self->stream);
++    if (res != AAUDIO_OK)
++      GST_INFO_OBJECT (self, "Could not pause the stream: %s",
++          AAudio_convertResultToText (res));
++    self->started = FALSE;
++  }
++  g_mutex_unlock (&self->lock);
++
++  return TRUE;
++}
++
++static void
++gst_aaudio_ring_buffer_clear_all (GstAudioRingBuffer * rb)
++{
++  GstAAudioRingBuffer *self = GST_AAUDIO_RING_BUFFER (rb);
++
++  /* The end of a flush, as for a seek, drops what the stream still has. A
++   * new stream does it instead of AAudio's flush: on Android's legacy path
++   * (AudioStreamTrack::requestFlush_l), that flush moves the frames read up
++   * to the frames written but not the timestamp position, as its stop does,
++   * so timestamps go missing for seconds and then come back offset. A stream
++   * that never played has nothing to drop. */
++  g_mutex_lock (&self->lock);
++  if (self->stream && g_atomic_int_get (&self->frames_given) != 0) {
++    GST_DEBUG_OBJECT (self, "Opening a new stream for the flush");
++    gst_aaudio_ring_buffer_replace_stream (self);
++  }
++  g_mutex_unlock (&self->lock);
++
++  GST_AUDIO_RING_BUFFER_CLASS (parent_class)->clear_all (rb);
++}
++
++static guint
++gst_aaudio_ring_buffer_delay (GstAudioRingBuffer * rb)
++{
++  GstAAudioRingBuffer *self = GST_AAUDIO_RING_BUFFER (rb);
++  gint rate = GST_AUDIO_INFO_RATE (&rb->spec.info);
++  gint64 read, presented, position, time;
++  gboolean timestamped = FALSE;
++  guint played, given;
++  gint ahead, delay;
++
++  g_mutex_lock (&self->lock);
++  /* While a new stream opens, nothing plays. */
++  if (!self->stream) {
++    g_mutex_unlock (&self->lock);
++    return 0;
++  }
++
++  /* AAudio documents these as not safe while its data callback runs, but its
++   * implementations lock inside for them. */
++  read = AAudioStream_getFramesRead (self->stream);
++  if (self->started && AAudioStream_getTimestamp (self->stream,
++          CLOCK_MONOTONIC, &position, &time) == AAUDIO_OK
++      && time >= self->start_time) {
++    /* The timestamp tells when a frame left the device, and the frames after
++     * it leave at the stream's rate. Nothing leaves before AAudio takes it. */
++    gint64 elapsed = monotonic_time () - time;
++
++    presented = position;
++    if (elapsed > 0)
++      presented += GST_CLOCK_TIME_TO_FRAMES (elapsed, rate);
++    presented = MIN (presented, read);
++    gst_aaudio_ring_buffer_measured (self,
++        GST_FRAMES_TO_CLOCK_TIME (read - presented, rate));
++    timestamped = TRUE;
++  } else {
++    /* While the stream is paused, or new and without a timestamp yet, what
++     * AAudio took and the last known latency of the output tell. No more than
++     * AAudio took can be on its way out. */
++    presented = MAX (read - (gint64) GST_CLOCK_TIME_TO_FRAMES
++        (self->output.latency, rate), 0);
++  }
++  g_mutex_unlock (&self->lock);
++
++  /* The ring buffer counts as played only the segments that the data
++   * callback read whole, and the stream already has the frames it read of
++   * the next. The frames the data callback gave count rather than AAudio's
++   * frames written, which on some paths grow only once AAudio wrote them. The
++   * counts are read in the order that keeps each within the next, since the
++   * data callback counts them the other way round. All wrap around. */
++  played =
++      (guint) g_atomic_int_get (&rb->segdone) * (guint) rb->samples_per_seg;
++  ahead = MAX ((gint) ((guint) g_atomic_int_get (&self->frames_read) - played),
++      0);
++  given = (guint) g_atomic_int_get (&self->frames_given);
++  delay = (gint) (given - (guint) presented) - ahead;
++
++  GST_LOG_OBJECT (self, "Gave %u frames, %" G_GINT64_FORMAT " read, %"
++      G_GINT64_FORMAT " presented%s, %d frames ahead, delay %d", given, read,
++      presented, timestamped ? "" : " (estimated)", ahead, delay);
++
++  return MAX (delay, 0);
++}
++
++static void
++gst_aaudio_ring_buffer_finalize (GObject * object)
++{
++  GstAAudioRingBuffer *self = GST_AAUDIO_RING_BUFFER (object);
++
++  g_mutex_clear (&self->lock);
++
++  G_OBJECT_CLASS (parent_class)->finalize (object);
++}
++
++static void
++gst_aaudio_ring_buffer_class_init (GstAAudioRingBufferClass * klass)
++{
++  GObjectClass *gobject_class = G_OBJECT_CLASS (klass);
++  GstAudioRingBufferClass *ring_buffer_class =
++      GST_AUDIO_RING_BUFFER_CLASS (klass);
++
++  gobject_class->finalize = gst_aaudio_ring_buffer_finalize;
++
++  ring_buffer_class->acquire =
++      GST_DEBUG_FUNCPTR (gst_aaudio_ring_buffer_acquire);
++  ring_buffer_class->release =
++      GST_DEBUG_FUNCPTR (gst_aaudio_ring_buffer_release);
++  ring_buffer_class->start = GST_DEBUG_FUNCPTR (gst_aaudio_ring_buffer_start);
++  ring_buffer_class->resume = GST_DEBUG_FUNCPTR (gst_aaudio_ring_buffer_start);
++  ring_buffer_class->pause = GST_DEBUG_FUNCPTR (gst_aaudio_ring_buffer_pause);
++  ring_buffer_class->stop = GST_DEBUG_FUNCPTR (gst_aaudio_ring_buffer_pause);
++  ring_buffer_class->clear_all =
++      GST_DEBUG_FUNCPTR (gst_aaudio_ring_buffer_clear_all);
++  ring_buffer_class->delay = GST_DEBUG_FUNCPTR (gst_aaudio_ring_buffer_delay);
++}
++
++static void
++gst_aaudio_ring_buffer_init (GstAAudioRingBuffer * self)
++{
++  g_mutex_init (&self->lock);
++}
++
++GstAudioRingBuffer *
++gst_aaudio_ring_buffer_new (void)
++{
++  return g_object_new (GST_TYPE_AAUDIO_RING_BUFFER, NULL);
++}
+diff --git a/sys/aaudio/gstaaudioringbuffer.h b/sys/aaudio/gstaaudioringbuffer.h
+new file mode 100644
+index 0000000..c9bd9f6
+--- /dev/null
++++ b/sys/aaudio/gstaaudioringbuffer.h
+@@ -0,0 +1,34 @@
++/* GStreamer
++ * Copyright (C) 2026 Igalia, S.L.
++ *     Author: Juan José Sánchez Penas <jjsanchez@igalia.com>
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the
++ * Free Software Foundation, Inc., 51 Franklin St, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++#pragma once
++
++#include <gst/gst.h>
++#include <gst/audio/audio.h>
++
++G_BEGIN_DECLS
++
++#define GST_TYPE_AAUDIO_RING_BUFFER (gst_aaudio_ring_buffer_get_type ())
++G_DECLARE_FINAL_TYPE (GstAAudioRingBuffer, gst_aaudio_ring_buffer, GST,
++    AAUDIO_RING_BUFFER, GstAudioRingBuffer);
++
++GstAudioRingBuffer *gst_aaudio_ring_buffer_new (void);
++
++G_END_DECLS
+diff --git a/sys/aaudio/gstaaudiosink.c b/sys/aaudio/gstaaudiosink.c
+new file mode 100644
+index 0000000..725d612
+--- /dev/null
++++ b/sys/aaudio/gstaaudiosink.c
+@@ -0,0 +1,354 @@
++/* GStreamer
++ * Copyright (C) 2026 Igalia, S.L.
++ *     Author: Juan José Sánchez Penas <jjsanchez@igalia.com>
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the
++ * Free Software Foundation, Inc., 51 Franklin St, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++/**
++ * SECTION:element-aaudiosink
++ * @title: aaudiosink
++ *
++ * Plays audio on Android with AAudio.
++ *
++ * The stream gets an Android usage and content type from the `media.role`
++ * field of #GstAAudioSink:stream-properties, which applications set as for
++ * other audio sinks: `video`, `music`, `game`, `event`, `phone` and `a11y`
++ * are known, and `webaudio`, which WebKit gives Web Audio.
++ *
++ * #GstAAudioSink:performance-mode decides which output Android plays the
++ * stream on. Low latency outputs skip the effects and the speaker tuning of
++ * the device, while power saving outputs keep them and let the processor
++ * sleep longer. In the default `auto` mode, the sink asks for low latency
++ * when the role is `game`, `phone` or `webaudio`, or when
++ * #GstAudioBaseSink:buffer-time is below 100 ms, and for power saving
++ * otherwise. After a seek, the power saving output takes longer to play on,
++ * as it fills its deeper buffer again.
++ *
++ * ## Example pipeline
++ * |[
++ * gst-launch-1.0 audiotestsrc ! audioconvert ! audioresample ! aaudiosink
++ * ]|
++ *
++ * Since: 1.30
++ */
++
++#ifdef HAVE_CONFIG_H
++#include "config.h"
++#endif
++
++#include "gstaaudiosink.h"
++#include "gstaaudioringbuffer.h"
++
++GST_DEBUG_CATEGORY (gst_aaudio_sink_debug);
++#define GST_CAT_DEFAULT gst_aaudio_sink_debug
++
++/**
++ * GstAAudioPerformanceMode:
++ * @GST_AAUDIO_PERFORMANCE_MODE_AUTO: Choose from the role and the buffer time
++ * @GST_AAUDIO_PERFORMANCE_MODE_NONE: No preference
++ * @GST_AAUDIO_PERFORMANCE_MODE_POWER_SAVING: Save power, with a longer latency
++ * @GST_AAUDIO_PERFORMANCE_MODE_LOW_LATENCY: Low latency, without the device's
++ *   effects
++ *
++ * Since: 1.30
++ */
++typedef enum
++{
++  GST_AAUDIO_PERFORMANCE_MODE_AUTO,
++  GST_AAUDIO_PERFORMANCE_MODE_NONE,
++  GST_AAUDIO_PERFORMANCE_MODE_POWER_SAVING,
++  GST_AAUDIO_PERFORMANCE_MODE_LOW_LATENCY,
++} GstAAudioPerformanceMode;
++
++#define GST_TYPE_AAUDIO_PERFORMANCE_MODE (gst_aaudio_performance_mode_get_type ())
++static GType
++gst_aaudio_performance_mode_get_type (void)
++{
++  static gsize type = 0;
++  static const GEnumValue values[] = {
++    {GST_AAUDIO_PERFORMANCE_MODE_AUTO,
++        "Choose from the role and the buffer time", "auto"},
++    {GST_AAUDIO_PERFORMANCE_MODE_NONE, "No preference", "none"},
++    {GST_AAUDIO_PERFORMANCE_MODE_POWER_SAVING,
++        "Save power, with a longer latency", "power-saving"},
++    {GST_AAUDIO_PERFORMANCE_MODE_LOW_LATENCY,
++        "Low latency, without the device's effects", "low-latency"},
++    {0, NULL, NULL}
++  };
++
++  if (g_once_init_enter (&type)) {
++    GType tmp = g_enum_register_static ("GstAAudioPerformanceMode", values);
++    g_once_init_leave (&type, tmp);
++  }
++  return (GType) type;
++}
++
++enum
++{
++  PROP_0,
++  PROP_STREAM_PROPERTIES,
++  PROP_PERFORMANCE_MODE,
++};
++
++#define DEFAULT_PERFORMANCE_MODE GST_AAUDIO_PERFORMANCE_MODE_AUTO
++
++/* Below this buffer time, in microseconds, the auto performance mode asks for
++ * low latency. */
++#define LOW_LATENCY_BUFFER_TIME 100000
++
++typedef struct
++{
++  const gchar *role;
++  aaudio_usage_t usage;
++  aaudio_content_type_t content_type;
++  aaudio_performance_mode_t performance_mode;
++} GstAAudioRole;
++
++/* The roles of the media.role stream property, as other audio sinks know
++ * them, and the one WebKit gives Web Audio, and what they mean on Android. */
++static const GstAAudioRole roles[] = {
++  {"video", AAUDIO_USAGE_MEDIA, AAUDIO_CONTENT_TYPE_MOVIE,
++      AAUDIO_PERFORMANCE_MODE_POWER_SAVING},
++  {"music", AAUDIO_USAGE_MEDIA, AAUDIO_CONTENT_TYPE_MUSIC,
++      AAUDIO_PERFORMANCE_MODE_POWER_SAVING},
++  {"game", AAUDIO_USAGE_GAME, AAUDIO_CONTENT_TYPE_SONIFICATION,
++      AAUDIO_PERFORMANCE_MODE_LOW_LATENCY},
++  {"event", AAUDIO_USAGE_ASSISTANCE_SONIFICATION,
++      AAUDIO_CONTENT_TYPE_SONIFICATION, AAUDIO_PERFORMANCE_MODE_NONE},
++  {"phone", AAUDIO_USAGE_VOICE_COMMUNICATION, AAUDIO_CONTENT_TYPE_SPEECH,
++      AAUDIO_PERFORMANCE_MODE_LOW_LATENCY},
++  {"a11y", AAUDIO_USAGE_ASSISTANCE_ACCESSIBILITY, AAUDIO_CONTENT_TYPE_SPEECH,
++      AAUDIO_PERFORMANCE_MODE_NONE},
++  {"webaudio", AAUDIO_USAGE_MEDIA, AAUDIO_CONTENT_TYPE_MUSIC,
++      AAUDIO_PERFORMANCE_MODE_LOW_LATENCY},
++};
++
++/* For streams with no role or an unknown one. */
++static const GstAAudioRole default_role = {
++  NULL, AAUDIO_USAGE_MEDIA, AAUDIO_CONTENT_TYPE_MUSIC,
++  AAUDIO_PERFORMANCE_MODE_POWER_SAVING
++};
++
++struct _GstAAudioSink
++{
++  GstAudioBaseSink parent;
++
++  /* Properties, with the object lock */
++  GstStructure *stream_properties;
++  GstAAudioPerformanceMode performance_mode;
++};
++
++static GstStaticPadTemplate sink_template = GST_STATIC_PAD_TEMPLATE ("sink",
++    GST_PAD_SINK,
++    GST_PAD_ALWAYS,
++    GST_STATIC_CAPS ("audio/x-raw, "
++        "format = (string) " GST_AAUDIO_FORMATS ", "
++        "layout = (string) interleaved, "
++        "rate = (int) [ 8000, 192000 ], " "channels = (int) [ 1, 2 ]"));
++
++#define gst_aaudio_sink_parent_class parent_class
++G_DEFINE_TYPE (GstAAudioSink, gst_aaudio_sink, GST_TYPE_AUDIO_BASE_SINK);
++GST_ELEMENT_REGISTER_DEFINE (aaudiosink, "aaudiosink", GST_RANK_PRIMARY + 1,
++    GST_TYPE_AAUDIO_SINK);
++
++static void
++gst_aaudio_sink_set_property (GObject * object, guint prop_id,
++    const GValue * value, GParamSpec * pspec)
++{
++  GstAAudioSink *self = GST_AAUDIO_SINK (object);
++
++  switch (prop_id) {
++    case PROP_STREAM_PROPERTIES:
++      GST_OBJECT_LOCK (self);
++      g_clear_pointer (&self->stream_properties, gst_structure_free);
++      self->stream_properties = g_value_dup_boxed (value);
++      GST_OBJECT_UNLOCK (self);
++      break;
++    case PROP_PERFORMANCE_MODE:
++      GST_OBJECT_LOCK (self);
++      self->performance_mode = g_value_get_enum (value);
++      GST_OBJECT_UNLOCK (self);
++      break;
++    default:
++      G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
++      break;
++  }
++}
++
++static void
++gst_aaudio_sink_get_property (GObject * object, guint prop_id,
++    GValue * value, GParamSpec * pspec)
++{
++  GstAAudioSink *self = GST_AAUDIO_SINK (object);
++
++  switch (prop_id) {
++    case PROP_STREAM_PROPERTIES:
++      GST_OBJECT_LOCK (self);
++      g_value_set_boxed (value, self->stream_properties);
++      GST_OBJECT_UNLOCK (self);
++      break;
++    case PROP_PERFORMANCE_MODE:
++      GST_OBJECT_LOCK (self);
++      g_value_set_enum (value, self->performance_mode);
++      GST_OBJECT_UNLOCK (self);
++      break;
++    default:
++      G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
++      break;
++  }
++}
++
++static void
++gst_aaudio_sink_finalize (GObject * object)
++{
++  GstAAudioSink *self = GST_AAUDIO_SINK (object);
++
++  g_clear_pointer (&self->stream_properties, gst_structure_free);
++
++  G_OBJECT_CLASS (parent_class)->finalize (object);
++}
++
++/* AAudio's data callback must not wait, and in pull mode it would pull from
++ * upstream. The sink then works in push mode. */
++static gboolean
++gst_aaudio_sink_activate_pull (GstBaseSink * sink, gboolean active)
++{
++  if (active)
++    GST_DEBUG_OBJECT (sink, "Pull mode is not supported");
++  return !active;
++}
++
++static GstAudioRingBuffer *
++gst_aaudio_sink_create_ringbuffer (GstAudioBaseSink * base)
++{
++  return gst_aaudio_ring_buffer_new ();
++}
++
++/* Chooses the Android usage, content type and performance mode of the
++ * streams of a format, from the properties and the buffer time it asks for,
++ * in microseconds. */
++void
++gst_aaudio_sink_stream_config (GstAAudioSink * self, gint64 buffer_time,
++    aaudio_usage_t * usage, aaudio_content_type_t * content_type,
++    aaudio_performance_mode_t * performance_mode)
++{
++  const GstAAudioRole *role = &default_role;
++  GstAAudioPerformanceMode mode;
++  guint i;
++
++  GST_OBJECT_LOCK (self);
++  if (self->stream_properties) {
++    const gchar *name = gst_structure_get_string (self->stream_properties,
++        "media.role");
++
++    for (i = 0; name && i < G_N_ELEMENTS (roles); i++) {
++      if (g_str_equal (name, roles[i].role)) {
++        role = &roles[i];
++        break;
++      }
++    }
++  }
++  mode = self->performance_mode;
++  GST_OBJECT_UNLOCK (self);
++
++  GST_DEBUG_OBJECT (self, "Role %s", GST_STR_NULL (role->role));
++  *usage = role->usage;
++  *content_type = role->content_type;
++
++  switch (mode) {
++    case GST_AAUDIO_PERFORMANCE_MODE_NONE:
++      *performance_mode = AAUDIO_PERFORMANCE_MODE_NONE;
++      break;
++    case GST_AAUDIO_PERFORMANCE_MODE_POWER_SAVING:
++      *performance_mode = AAUDIO_PERFORMANCE_MODE_POWER_SAVING;
++      break;
++    case GST_AAUDIO_PERFORMANCE_MODE_LOW_LATENCY:
++      *performance_mode = AAUDIO_PERFORMANCE_MODE_LOW_LATENCY;
++      break;
++    case GST_AAUDIO_PERFORMANCE_MODE_AUTO:
++    default:
++      if (buffer_time > 0 && buffer_time < LOW_LATENCY_BUFFER_TIME)
++        *performance_mode = AAUDIO_PERFORMANCE_MODE_LOW_LATENCY;
++      else
++        *performance_mode = role->performance_mode;
++      break;
++  }
++}
++
++static void
++gst_aaudio_sink_class_init (GstAAudioSinkClass * klass)
++{
++  GObjectClass *gobject_class = G_OBJECT_CLASS (klass);
++  GstElementClass *element_class = GST_ELEMENT_CLASS (klass);
++  GstBaseSinkClass *basesink_class = GST_BASE_SINK_CLASS (klass);
++  GstAudioBaseSinkClass *base_class = GST_AUDIO_BASE_SINK_CLASS (klass);
++
++  gobject_class->finalize = gst_aaudio_sink_finalize;
++  gobject_class->set_property = gst_aaudio_sink_set_property;
++  gobject_class->get_property = gst_aaudio_sink_get_property;
++
++  /**
++   * GstAAudioSink:stream-properties:
++   *
++   * Properties of the stream. Its `media.role` field gives the stream its
++   * Android usage and content type, and in the `auto` performance mode its
++   * output.
++   *
++   * Since: 1.30
++   */
++  g_object_class_install_property (gobject_class, PROP_STREAM_PROPERTIES,
++      g_param_spec_boxed ("stream-properties", "Stream properties",
++          "Properties of the stream, such as media.role", GST_TYPE_STRUCTURE,
++          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
++          GST_PARAM_MUTABLE_READY));
++
++  /**
++   * GstAAudioSink:performance-mode:
++   *
++   * Which output Android should play the stream on. It applies when the
++   * stream opens.
++   *
++   * Since: 1.30
++   */
++  g_object_class_install_property (gobject_class, PROP_PERFORMANCE_MODE,
++      g_param_spec_enum ("performance-mode", "Performance mode",
++          "Whether the stream needs a low latency or should save power",
++          GST_TYPE_AAUDIO_PERFORMANCE_MODE, DEFAULT_PERFORMANCE_MODE,
++          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
++          GST_PARAM_MUTABLE_READY));
++
++  gst_element_class_add_static_pad_template (element_class, &sink_template);
++  gst_element_class_set_static_metadata (element_class, "AAudio Sink",
++      "Sink/Audio/Hardware", "Plays audio with AAudio on Android",
++      "Juan José Sánchez Penas <jjsanchez@igalia.com>");
++
++  basesink_class->activate_pull =
++      GST_DEBUG_FUNCPTR (gst_aaudio_sink_activate_pull);
++  base_class->create_ringbuffer =
++      GST_DEBUG_FUNCPTR (gst_aaudio_sink_create_ringbuffer);
++
++  GST_DEBUG_CATEGORY_INIT (gst_aaudio_sink_debug, "aaudiosink", 0,
++      "AAudio sink");
++
++  gst_type_mark_as_plugin_api (GST_TYPE_AAUDIO_PERFORMANCE_MODE, 0);
++}
++
++static void
++gst_aaudio_sink_init (GstAAudioSink * self)
++{
++  self->performance_mode = DEFAULT_PERFORMANCE_MODE;
++}
+diff --git a/sys/aaudio/gstaaudiosink.h b/sys/aaudio/gstaaudiosink.h
+new file mode 100644
+index 0000000..4a2242e
+--- /dev/null
++++ b/sys/aaudio/gstaaudiosink.h
+@@ -0,0 +1,43 @@
++/* GStreamer
++ * Copyright (C) 2026 Igalia, S.L.
++ *     Author: Juan José Sánchez Penas <jjsanchez@igalia.com>
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the
++ * Free Software Foundation, Inc., 51 Franklin St, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++#pragma once
++
++#include <gst/gst.h>
++#include <gst/audio/audio.h>
++#include <aaudio/AAudio.h>
++
++G_BEGIN_DECLS
++
++/* The formats that aaudiosink plays. */
++#define GST_AAUDIO_FORMATS "{ " GST_AUDIO_NE (F32) ", " GST_AUDIO_NE (S16) " }"
++
++#define GST_TYPE_AAUDIO_SINK (gst_aaudio_sink_get_type ())
++G_DECLARE_FINAL_TYPE (GstAAudioSink, gst_aaudio_sink, GST, AAUDIO_SINK,
++    GstAudioBaseSink);
++
++GST_ELEMENT_REGISTER_DECLARE (aaudiosink);
++
++G_GNUC_INTERNAL
++void gst_aaudio_sink_stream_config (GstAAudioSink * self, gint64 buffer_time,
++    aaudio_usage_t * usage, aaudio_content_type_t * content_type,
++    aaudio_performance_mode_t * performance_mode);
++
++G_END_DECLS
+diff --git a/sys/aaudio/meson.build b/sys/aaudio/meson.build
+new file mode 100644
+index 0000000..86f2c9d
+--- /dev/null
++++ b/sys/aaudio/meson.build
+@@ -0,0 +1,54 @@
++aaudio_sources = [
++  'gstaaudioplugin.c',
++  'gstaaudioringbuffer.c',
++  'gstaaudiosink.c',
++]
++
++aaudio_headers = [
++  'gstaaudioringbuffer.h',
++  'gstaaudiosink.h',
++]
++
++doc_sources = []
++foreach s: aaudio_sources + aaudio_headers
++  doc_sources += meson.current_source_dir() / s
++endforeach
++
++plugin_sources += {
++  'aaudio': pathsep.join(doc_sources)
++}
++
++aaudio_option = get_option('aaudio')
++if aaudio_option.disabled()
++  subdir_done()
++endif
++
++if host_system != 'android'
++  if aaudio_option.enabled()
++    error('aaudio plugin enabled but not building for Android')
++  endif
++  subdir_done()
++endif
++
++# Functions of newer Android versions are weak, and their callers check that
++# they exist. NDK r23 and later declare them for older versions too.
++aaudio_args = cc.get_supported_arguments(
++  '-D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__',
++  '-Werror=unguarded-availability')
++have_aaudio_h = cc.has_header_symbol('aaudio/AAudio.h',
++  'AAudioStreamBuilder_setUsage', args : aaudio_args)
++if not have_aaudio_h and aaudio_option.enabled()
++  error('aaudio plugin enabled but aaudio/AAudio.h not found or too old (NDK r23 or later needed)')
++endif
++aaudio_dep = cc.find_library('aaudio', required : aaudio_option)
++
++if have_aaudio_h and aaudio_dep.found()
++  gstaaudio = library('gstaaudio',
++    aaudio_sources,
++    c_args : gst_plugins_bad_args + aaudio_args,
++    include_directories : [configinc],
++    dependencies : [gstaudio_dep, aaudio_dep],
++    install : true,
++    install_dir : plugins_install_dir)
++  plugins += [gstaaudio]
++endif
+diff --git a/sys/meson.build b/sys/meson.build
+index 57370ac..bcaae5e 100644
+--- a/sys/meson.build
++++ b/sys/meson.build
+@@ -1,3 +1,4 @@
++subdir('aaudio')
+ subdir('aja')
+ subdir('amfcodec')
+ subdir('androidmedia')
+-- 
+2.50.1 (Apple Git-155)
+
