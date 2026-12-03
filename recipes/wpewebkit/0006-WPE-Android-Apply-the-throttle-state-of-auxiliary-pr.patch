@@ -1,4 +1,4 @@
-From 8ea027e9ed90bf8fcfc643655a370adf863c50c6 Mon Sep 17 00:00:00 2001
+From 3859e9d81c418192d1ff357a4c9e88d9936fbb72 Mon Sep 17 00:00:00 2001
 From: "Juan J. Sanchez" <jjsanchez@igalia.com>
 Date: Fri, 20 Nov 2026 12:39:02 +0100
 Subject: [PATCH] [WPE][Android] Apply the throttle state of auxiliary
@@ -129,10 +129,10 @@ index 9f5aece395..faa2a0b996 100644
  #define USE_NSPRESENTATIONSTATE 1
  #endif
 diff --git a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
-index 337d238a94..2bcf252d61 100644
+index a66c3e0577..cb72eab49f 100644
 --- a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
 +++ b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
-@@ -180,7 +180,7 @@ NetworkConnectionToWebProcess::NetworkConnectionToWebProcess(WebCore::ProcessIde
+@@ -183,7 +183,7 @@ NetworkConnectionToWebProcess::NetworkConnectionToWebProcess(WebCore::ProcessIde
      Ref protectedConnection = m_connection;
      protectedConnection->setOnlySendMessagesAsDispatchWhenWaitingForSyncReplyWhenProcessingSuchAMessage(true);
      protectedConnection->open(*this);
@@ -193,7 +193,7 @@ index 11d90a806a..11251b24bc 100644
  #endif
  
 diff --git a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
-index 983c2d0c28..8cdaf65815 100644
+index eceab93067..e80fa4ab75 100644
 --- a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
 +++ b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
 @@ -290,7 +290,7 @@ NetworkProcessProxy::NetworkProcessProxy()
@@ -205,7 +205,7 @@ index 983c2d0c28..8cdaf65815 100644
      , m_backgroundActivityToPreventSuspension(protect(throttler())->backgroundActivity("Prevent suspension"_s))
  #endif
  {
-@@ -2238,7 +2238,7 @@ void NetworkProcessProxy::didPerformEvictionForDomains(PAL::SessionID sessionID,
+@@ -2241,7 +2241,7 @@ void NetworkProcessProxy::didPerformEvictionForDomains(PAL::SessionID sessionID,
          store->client().didEvictDataForDomains(domains);
  }
  
@@ -450,7 +450,7 @@ index f8e2a2349b..0bd947b903 100644
      Function<void()> m_prepareForInvalidationHandler;
      Function<void()> m_invalidationHandler;
 diff --git a/Source/WebKit/UIProcess/ProcessThrottler.cpp b/Source/WebKit/UIProcess/ProcessThrottler.cpp
-index 99d1bed791..1158193c32 100644
+index 018964f043..0a14c76da9 100644
 --- a/Source/WebKit/UIProcess/ProcessThrottler.cpp
 +++ b/Source/WebKit/UIProcess/ProcessThrottler.cpp
 @@ -144,10 +144,20 @@ ProcessThrottler::ProcessThrottler(AuxiliaryProcessProxy& process, bool shouldTa
@@ -493,7 +493,7 @@ index 99d1bed791..1158193c32 100644
      assertIfCalledFromBackgroundThread();
  
 diff --git a/Source/WebKit/UIProcess/ProcessThrottler.h b/Source/WebKit/UIProcess/ProcessThrottler.h
-index 384004471b..cb069bb6d5 100644
+index a8a16ff481..6a66ecebc8 100644
 --- a/Source/WebKit/UIProcess/ProcessThrottler.h
 +++ b/Source/WebKit/UIProcess/ProcessThrottler.h
 @@ -135,6 +135,10 @@ public:
@@ -507,7 +507,7 @@ index 384004471b..cb069bb6d5 100644
      void didConnectToProcess(AuxiliaryProcessProxy&);
      void didDisconnectFromProcess();
      bool shouldBeRunnable() const { return !m_foregroundActivities.computeIsEmpty() || !m_backgroundActivities.computeIsEmpty(); }
-@@ -190,11 +194,7 @@ private:
+@@ -191,11 +195,7 @@ private:
      WeakHashSet<Activity> m_foregroundActivities;
      WeakHashSet<Activity> m_backgroundActivities;
      std::optional<uint64_t> m_pendingRequestToSuspendID;
@@ -521,7 +521,7 @@ index 384004471b..cb069bb6d5 100644
      const bool m_shouldTakeUIBackgroundAssertion { false };
      bool m_shouldTakeNearSuspendedAssertion { true };
 diff --git a/Source/WebKit/UIProcess/ProvisionalPageProxy.cpp b/Source/WebKit/UIProcess/ProvisionalPageProxy.cpp
-index b0420e6924..c81584d69c 100644
+index 166b6b39ba..ddfc8d1063 100644
 --- a/Source/WebKit/UIProcess/ProvisionalPageProxy.cpp
 +++ b/Source/WebKit/UIProcess/ProvisionalPageProxy.cpp
 @@ -97,7 +97,7 @@ ProvisionalPageProxy::ProvisionalPageProxy(WebPageProxy& page, Ref<FrameProcess>
@@ -534,10 +534,10 @@ index b0420e6924..c81584d69c 100644
  #endif
  #if HAVE(VISIBILITY_PROPAGATION_VIEW)
 diff --git a/Source/WebKit/UIProcess/ProvisionalPageProxy.h b/Source/WebKit/UIProcess/ProvisionalPageProxy.h
-index da80334593..75ed88f200 100644
+index d77ddc3e89..a8ea40551a 100644
 --- a/Source/WebKit/UIProcess/ProvisionalPageProxy.h
 +++ b/Source/WebKit/UIProcess/ProvisionalPageProxy.h
-@@ -261,7 +261,7 @@ private:
+@@ -260,7 +260,7 @@ private:
      String m_accessibilityPlugID;
      CompletionHandler<void(String&&)> m_accessibilityBindCompletionHandler;
  #endif
@@ -582,10 +582,10 @@ index e4f6d28391..d8bc86975c 100644
  #endif
  #if HAVE(VISIBILITY_PROPAGATION_VIEW)
 diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
-index db35c0936a..45e94db65d 100644
+index 097cec4ed2..081e60a490 100644
 --- a/Source/WebKit/UIProcess/WebPageProxy.cpp
 +++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
-@@ -594,7 +594,7 @@ static bool shouldUseEnhancedSecurityHeuristics(const Ref<WebPreferences>& prefe
+@@ -595,7 +595,7 @@ static bool shouldUseEnhancedSecurityHeuristics(const Ref<WebPreferences>& prefe
          && !preferences->enhancedSecurityForceDisabled();
  }
  
@@ -594,7 +594,7 @@ index db35c0936a..45e94db65d 100644
  static constexpr Seconds audibleActivityClearDelay = 10_s;
  #endif
  
-@@ -4165,7 +4165,7 @@ void WebPageProxy::updateThrottleState()
+@@ -4186,7 +4186,7 @@ void WebPageProxy::updateThrottleState()
      else if (!internals().pageIsUserObservableCount)
          internals().pageIsUserObservableCount = processPool->userObservablePageCount();
  
@@ -603,7 +603,7 @@ index db35c0936a..45e94db65d 100644
      if (isViewVisible()) {
          if (!hasValidVisibleActivity()) {
              WEBPAGEPROXY_RELEASE_LOG(ProcessSuspension, "updateThrottleState: UIProcess is taking a foreground assertion because the view is visible");
-@@ -4245,10 +4245,10 @@ void WebPageProxy::waitForDidUpdateActivityState(ActivityStateChangeID activityS
+@@ -4266,10 +4266,10 @@ void WebPageProxy::waitForDidUpdateActivityState(ActivityStateChangeID activityS
      if (m_waitingForDidUpdateActivityState)
          return;
  
@@ -616,7 +616,7 @@ index db35c0936a..45e94db65d 100644
          ASSERT_NOT_REACHED();
          return;
      }
-@@ -9025,6 +9025,8 @@ void WebPageProxy::runJavaScriptInFrameInScriptWorld(RunJavaScriptParameters&& p
+@@ -9067,6 +9067,8 @@ void WebPageProxy::runJavaScriptInFrameInScriptWorld(RunJavaScriptParameters&& p
  #if USE(RUNNINGBOARD)
      if (RefPtr pageClient = this->pageClient(); pageClient && pageClient->canTakeForegroundAssertions())
          activity = protect(processContainingFrame(frameID)->throttler())->foregroundActivity("WebPageProxy::runJavaScriptInFrameInScriptWorld"_s);
@@ -626,19 +626,19 @@ index db35c0936a..45e94db65d 100644
  
      sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::RunJavaScriptInFrameInScriptWorld(parameters, frameID, world.worldDataForProcess(processContainingFrame(frameID)), wantsResult), [activity = WTF::move(activity), loggingIdentifier, callbackFunction = WTF::move(callbackFunction)] (auto&& result) mutable {
 diff --git a/Source/WebKit/UIProcess/WebProcessProxy.cpp b/Source/WebKit/UIProcess/WebProcessProxy.cpp
-index 620238b3c1..d4c4cee310 100644
+index 5d56454d46..06d193bf0d 100644
 --- a/Source/WebKit/UIProcess/WebProcessProxy.cpp
 +++ b/Source/WebKit/UIProcess/WebProcessProxy.cpp
-@@ -1126,7 +1126,7 @@ Ref<WebPageProxy> WebProcessProxy::createWebPage(PageClient& pageClient, Ref<API
+@@ -1140,7 +1140,7 @@ static bool pageWantsNearSuspendedAssertionDroppedAfterDelay(WebPageProxy& page)
  
  bool WebProcessProxy::shouldTakeNearSuspendedAssertion() const
  {
 -#if USE(RUNNINGBOARD)
 +#if USE(PROCESS_ASSERTIONS)
-     if (m_pageMap.isEmpty()) {
-         // The setting come from pages but this process has no page, we thus use the default
-         // setting value.
-@@ -2593,6 +2593,8 @@ void WebProcessProxy::didChangeThrottleState(ProcessThrottleState type)
+     auto pages = this->pages();
+     if (pages.isEmpty())
+         return defaultShouldTakeNearSuspendedAssertion();
+@@ -2606,6 +2606,8 @@ void WebProcessProxy::didChangeThrottleState(ProcessThrottleState type)
          return;
      WEBPROCESSPROXY_RELEASE_LOG(ProcessSuspension, "didChangeThrottleState: type=%u", (unsigned)type);
  
@@ -647,7 +647,7 @@ index 620238b3c1..d4c4cee310 100644
      bool isNowSuspended = type == ProcessThrottleState::Suspended;
      if (m_lastNotifiedNetworkProcessSuspended != isNowSuspended) {
          m_lastNotifiedNetworkProcessSuspended = isNowSuspended;
-@@ -2604,6 +2606,7 @@ void WebProcessProxy::didChangeThrottleState(ProcessThrottleState type)
+@@ -2617,6 +2619,7 @@ void WebProcessProxy::didChangeThrottleState(ProcessThrottleState type)
                  networkProcess->send(Messages::NetworkProcess::SetWebProcessSuspended(coreProcessIdentifier(), isNowSuspended), 0);
          }
      }
@@ -656,10 +656,10 @@ index 620238b3c1..d4c4cee310 100644
      if (isStandaloneServiceWorkerProcess()) {
          WEBPROCESSPROXY_RELEASE_LOG(ProcessSuspension, "didChangeThrottleState: Release all assertions for network process because this is a service worker process without page");
 diff --git a/Source/WebKit/UIProcess/WebProcessProxy.h b/Source/WebKit/UIProcess/WebProcessProxy.h
-index 507c68c8e6..64478813e8 100644
+index 8b7485b454..72264b5e66 100644
 --- a/Source/WebKit/UIProcess/WebProcessProxy.h
 +++ b/Source/WebKit/UIProcess/WebProcessProxy.h
-@@ -913,7 +913,9 @@ private:
+@@ -916,7 +916,9 @@ private:
      ForegroundWebProcessToken m_foregroundToken;
      BackgroundWebProcessToken m_backgroundToken;
      bool m_areThrottleStateChangesEnabled { true };
