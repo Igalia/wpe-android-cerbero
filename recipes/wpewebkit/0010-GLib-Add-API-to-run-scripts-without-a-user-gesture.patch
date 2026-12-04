@@ -1,0 +1,541 @@
+From 697ae917617bba7ce6724e020bd91055239adce3 Mon Sep 17 00:00:00 2001
+From: "Juan J. Sanchez" <jjsanchez@igalia.com>
+Date: Thu, 3 Dec 2026 15:18:52 +0100
+Subject: [PATCH] [GLib] Add API to run scripts without a user gesture Need the
+ bug URL (OOPS!).
+
+Reviewed by NOBODY (OOPS!).
+
+webkit_web_view_evaluate_javascript() and
+webkit_web_view_call_async_javascript_function() run every script as a
+user gesture. After an application runs a script of its own in a page,
+such as a check after each load, the page counts as one the user
+interacted with: navigator.userActivation.hasBeenActive is true, and
+the page may ask the user to confirm leaving it, although the user
+never touched it.
+
+Add webkit_web_view_evaluate_javascript_without_user_gesture() and
+webkit_web_view_call_async_javascript_function_without_user_gesture(),
+which run the script as the scripts of the page run, as the Cocoa API
+does with withUserGesture:NO. They replace
+webkitWebViewRunJavascriptWithoutForcedUserGestures(), which only the
+API tests used.
+
+Both name their finish function with the finish-func annotation, by
+its method name, as g-ir-scanner gives glib:finish-func for the async
+functions that it pairs itself, which bindings look up among the
+methods of the class. Their documentation is in the header, with the
+annotation under USE(GI_FINISH_FUNC_ANNOTATION) alone, as for
+webkit_web_view_run_async_javascript_function_in_world(): g-ir-scanner
+runs with --warn-error, and before gobject-introspection 1.79.2 it
+warns on the annotation, which it does not know.
+
+* Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp:
+(webkitWebViewEvaluateJavascriptInternal):
+(webkitWebViewCallAsyncJavascriptFunctionInternal):
+(webkit_web_view_evaluate_javascript):
+(webkit_web_view_evaluate_javascript_without_user_gesture):
+(webkit_web_view_call_async_javascript_function):
+(webkit_web_view_call_async_javascript_function_without_user_gesture):
+(webkit_web_view_run_javascript):
+(webkit_web_view_run_javascript_in_world):
+(webkit_web_view_run_async_javascript_function_in_world):
+(webkitWebViewRunJavascriptWithoutForcedUserGestures): Deleted.
+* Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in:
+* Source/WebKit/UIProcess/API/glib/WebKitWebViewInternal.h:
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestUIClient.cpp:
+(testWebViewJavaScriptDialogs):
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitPolicyClient.cpp:
+(PolicyClientTest::runJSAndWaitForAutoPlayed):
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitWebView.cpp:
+(testWebViewRunJavaScriptWithoutUserGesture):
+(beforeAll):
+* Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.cpp:
+(WebViewTest::runJavaScriptWithoutUserGestureAndWaitUntilFinished):
+(WebViewTest::runAsyncJavaScriptFunctionWithoutUserGestureAndWaitUntilFinished):
+(WebViewTest::runJavaScriptWithoutForcedUserGesturesAndWaitUntilFinished): Deleted.
+* Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.h:
+---
+ .../UIProcess/API/glib/WebKitWebView.cpp      |  62 +++++-----
+ .../UIProcess/API/glib/WebKitWebView.h.in     | 113 ++++++++++++++++++
+ .../API/glib/WebKitWebViewInternal.h          |   1 -
+ .../WebKit/WKWebView/glib/TestUIClient.cpp    |  23 +++-
+ .../WKWebView/glib/TestWebKitPolicyClient.cpp |   2 +-
+ .../WKWebView/glib/TestWebKitWebView.cpp      |  46 +++++++
+ .../glib/WebKitGLib/WebViewTest.cpp           |  14 ++-
+ .../glib/WebKitGLib/WebViewTest.h             |   3 +-
+ 8 files changed, 221 insertions(+), 43 deletions(-)
+
+diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp b/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
+index fc5a528411..cba5bdedf9 100644
+--- a/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
++++ b/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
+@@ -4626,29 +4626,7 @@ static void webkitWebViewRunJavaScriptWithParams(WebKitWebView* webView, WebKit:
+     });
+ }
+ 
+-void webkitWebViewRunJavascriptWithoutForcedUserGestures(WebKitWebView* webView, const gchar* script, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
+-{
+-    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+-    g_return_if_fail(script);
+-    GRefPtr task = adoptGRef(g_task_new(webView, cancellable, callback, userData));
+-    auto string = IPC::TransferString::create(String::fromUTF8(script));
+-    if (!string) {
+-        g_task_return_new_error(task.get(), WEBKIT_JAVASCRIPT_ERROR, WEBKIT_JAVASCRIPT_ERROR_SCRIPT_FAILED, "Out of memory");
+-        return;
+-    }
+-    WebKit::RunJavaScriptParameters params {
+-        WTF::move(*string),
+-        JSC::SourceTaintedOrigin::Untainted,
+-        URL { },
+-        RunAsAsyncFunction::No,
+-        std::nullopt,
+-        ForceUserGesture::No,
+-        RemoveTransientActivation::Yes
+-    };
+-    webkitWebViewRunJavaScriptWithParams(webView, WTF::move(params), nullptr, RunJavascriptReturnType::JSCValue, WTF::move(task));
+-}
+-
+-static void webkitWebViewEvaluateJavascriptInternal(WebKitWebView* webView, const char* script, gssize length, const char* worldName, const char* sourceURI, RunJavascriptReturnType returnType, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
++static void webkitWebViewEvaluateJavascriptInternal(WebKitWebView* webView, const char* script, gssize length, const char* worldName, const char* sourceURI, RunJavascriptReturnType returnType, ForceUserGesture forceUserGesture, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
+ {
+     g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+     g_return_if_fail(script);
+@@ -4664,7 +4642,7 @@ static void webkitWebViewEvaluateJavascriptInternal(WebKitWebView* webView, cons
+         URL({ }, String::fromUTF8(sourceURI)),
+         RunAsAsyncFunction::No,
+         std::nullopt,
+-        ForceUserGesture::Yes,
++        forceUserGesture,
+         RemoveTransientActivation::Yes
+     };
+     webkitWebViewRunJavaScriptWithParams(webView, WTF::move(params), worldName, returnType, WTF::move(task));
+@@ -4690,6 +4668,9 @@ static void webkitWebViewEvaluateJavascriptInternal(WebKitWebView* webView, cons
+  * If you want to use this method but still prevent web content from executing its own
+  * JavaScript, then use #WebKitSettings:enable-javascript-markup.
+  *
++ * The script runs as a user gesture. Use webkit_web_view_evaluate_javascript_without_user_gesture() for a script
++ * that the application runs on its own.
++ *
+  * When the operation is finished, @callback will be called. You can then call
+  * webkit_web_view_evaluate_javascript_finish() to get the result of the operation.
+  *
+@@ -4740,7 +4721,12 @@ static void webkitWebViewEvaluateJavascriptInternal(WebKitWebView* webView, cons
+  */
+ void webkit_web_view_evaluate_javascript(WebKitWebView* webView, const char* script, gssize length, const char* worldName, const char* sourceURI, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
+ {
+-    webkitWebViewEvaluateJavascriptInternal(webView, script, length, worldName, sourceURI, RunJavascriptReturnType::JSCValue, cancellable, callback, userData);
++    webkitWebViewEvaluateJavascriptInternal(webView, script, length, worldName, sourceURI, RunJavascriptReturnType::JSCValue, ForceUserGesture::Yes, cancellable, callback, userData);
++}
++
++void webkit_web_view_evaluate_javascript_without_user_gesture(WebKitWebView* webView, const char* script, gssize length, const char* worldName, const char* sourceURI, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
++{
++    webkitWebViewEvaluateJavascriptInternal(webView, script, length, worldName, sourceURI, RunJavascriptReturnType::JSCValue, ForceUserGesture::No, cancellable, callback, userData);
+ }
+ 
+ /**
+@@ -4749,7 +4735,8 @@ void webkit_web_view_evaluate_javascript(WebKitWebView* webView, const char* scr
+  * @result: a #GAsyncResult
+  * @error: return location for error or %NULL to ignore
+  *
+- * Finish an asynchronous operation started with webkit_web_view_evaluate_javascript().
++ * Finish an asynchronous operation started with webkit_web_view_evaluate_javascript() or
++ * webkit_web_view_evaluate_javascript_without_user_gesture().
+  *
+  * Returns: (transfer full): a #JSCValue with the result of the last executed statement in script
+  *    or %NULL in case of error
+@@ -4789,7 +4776,7 @@ static Vector<std::pair<String, JavaScriptEvaluationResult>> parseAsyncFunctionA
+     return argumentsVector;
+ }
+ 
+-static void webkitWebViewCallAsyncJavascriptFunctionInternal(WebKitWebView* webView, const char* body, gssize length, GVariant* arguments, const char* worldName, const char* sourceURI, RunJavascriptReturnType returnType, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
++static void webkitWebViewCallAsyncJavascriptFunctionInternal(WebKitWebView* webView, const char* body, gssize length, GVariant* arguments, const char* worldName, const char* sourceURI, RunJavascriptReturnType returnType, ForceUserGesture forceUserGesture, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
+ {
+     g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+     g_return_if_fail(body);
+@@ -4812,7 +4799,7 @@ static void webkitWebViewCallAsyncJavascriptFunctionInternal(WebKitWebView* webV
+         URL({ }, String::fromUTF8(sourceURI)),
+         RunAsAsyncFunction::Yes,
+         WTF::move(argumentsVector),
+-        ForceUserGesture::Yes,
++        forceUserGesture,
+         RemoveTransientActivation::Yes
+     };
+     webkitWebViewRunJavaScriptWithParams(webView, WTF::move(params), worldName, returnType, WTF::move(task));
+@@ -4841,6 +4828,9 @@ static void webkitWebViewCallAsyncJavascriptFunctionInternal(WebKitWebView* webV
+  * If you want to use this method but still prevent web content from executing its own
+  * JavaScript, then use #WebKitSettings:enable-javascript-markup.
+  *
++ * The function runs as a user gesture. Use webkit_web_view_call_async_javascript_function_without_user_gesture() for
++ * a function that the application runs on its own.
++ *
+  * When the operation is finished, @callback will be called. You can then call
+  * webkit_web_view_call_async_javascript_function_finish() to get the result of the operation.
+  *
+@@ -4892,7 +4882,12 @@ static void webkitWebViewCallAsyncJavascriptFunctionInternal(WebKitWebView* webV
+  */
+ void webkit_web_view_call_async_javascript_function(WebKitWebView* webView, const char* body, gssize length, GVariant* arguments, const char* worldName, const char* sourceURI, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
+ {
+-    webkitWebViewCallAsyncJavascriptFunctionInternal(webView, body, length, arguments, worldName, sourceURI, RunJavascriptReturnType::JSCValue, cancellable, callback, userData);
++    webkitWebViewCallAsyncJavascriptFunctionInternal(webView, body, length, arguments, worldName, sourceURI, RunJavascriptReturnType::JSCValue, ForceUserGesture::Yes, cancellable, callback, userData);
++}
++
++void webkit_web_view_call_async_javascript_function_without_user_gesture(WebKitWebView* webView, const char* body, gssize length, GVariant* arguments, const char* worldName, const char* sourceURI, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
++{
++    webkitWebViewCallAsyncJavascriptFunctionInternal(webView, body, length, arguments, worldName, sourceURI, RunJavascriptReturnType::JSCValue, ForceUserGesture::No, cancellable, callback, userData);
+ }
+ 
+ /**
+@@ -4901,7 +4896,8 @@ void webkit_web_view_call_async_javascript_function(WebKitWebView* webView, cons
+  * @result: a #GAsyncResult
+  * @error: return location for error or %NULL to ignore
+  *
+- * Finish an asynchronous operation started with webkit_web_view_call_async_javascript_function().
++ * Finish an asynchronous operation started with webkit_web_view_call_async_javascript_function() or
++ * webkit_web_view_call_async_javascript_function_without_user_gesture().
+  *
+  * Returns: (transfer full): a #JSCValue with the return value of the async function
+  *    or %NULL in case of error
+@@ -4936,7 +4932,7 @@ JSCValue* webkit_web_view_call_async_javascript_function_finish(WebKitWebView* w
+  */
+ void webkit_web_view_run_javascript(WebKitWebView* webView, const gchar* script, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
+ {
+-    webkitWebViewEvaluateJavascriptInternal(webView, script, -1, nullptr, nullptr, RunJavascriptReturnType::WebKitJavascriptResult, cancellable, callback, userData);
++    webkitWebViewEvaluateJavascriptInternal(webView, script, -1, nullptr, nullptr, RunJavascriptReturnType::WebKitJavascriptResult, ForceUserGesture::Yes, cancellable, callback, userData);
+ }
+ 
+ /**
+@@ -5030,12 +5026,12 @@ void webkit_web_view_run_javascript_in_world(WebKitWebView* webView, const gchar
+ {
+     g_return_if_fail(worldName);
+ 
+-    webkitWebViewEvaluateJavascriptInternal(webView, script, -1, worldName, nullptr, RunJavascriptReturnType::WebKitJavascriptResult, cancellable, callback, userData);
++    webkitWebViewEvaluateJavascriptInternal(webView, script, -1, worldName, nullptr, RunJavascriptReturnType::WebKitJavascriptResult, ForceUserGesture::Yes, cancellable, callback, userData);
+ }
+ 
+ void webkit_web_view_run_async_javascript_function_in_world(WebKitWebView* webView, const gchar* body, GVariant* arguments, const char* worldName, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
+ {
+-    webkitWebViewCallAsyncJavascriptFunctionInternal(webView, body, -1, arguments, worldName, nullptr, RunJavascriptReturnType::WebKitJavascriptResult, cancellable, callback, userData);
++    webkitWebViewCallAsyncJavascriptFunctionInternal(webView, body, -1, arguments, worldName, nullptr, RunJavascriptReturnType::WebKitJavascriptResult, ForceUserGesture::Yes, cancellable, callback, userData);
+ }
+ 
+ /**
+diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in b/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in
+index 40cab8c793..13335874cc 100644
+--- a/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in
++++ b/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in
+@@ -672,6 +672,66 @@ webkit_web_view_evaluate_javascript                  (WebKitWebView
+                                                       GAsyncReadyCallback        callback,
+                                                       gpointer                   user_data);
+ 
++#if USE(GI_FINISH_FUNC_ANNOTATION)
++/**
++ * webkit_web_view_evaluate_javascript_without_user_gesture: (finish-func evaluate_javascript_finish)
++ * @web_view: a #WebKitWebView
++ * @script: the script to evaluate
++ * @length: length of @script, or -1 if @script is a nul-terminated string
++ * @world_name: (nullable): the name of a #WebKitScriptWorld or %NULL to use the default
++ * @source_uri: (nullable): the source URI
++ * @cancellable: (nullable): a #GCancellable or %NULL to ignore
++ * @callback: (scope async): a #GAsyncReadyCallback to call when the script finished
++ * @user_data: the data to pass to callback function
++ *
++ * Asynchronously evaluate @script as webkit_web_view_evaluate_javascript() does, but without a user gesture.
++ *
++ * webkit_web_view_evaluate_javascript() runs @script as if the user had interacted with the page: while it runs, the
++ * script may do what only a user gesture allows, such as opening a window, and afterwards the page counts as one the
++ * user has interacted with, so it may ask for confirmation before the user leaves it. This function runs @script as
++ * the page's own scripts run, so that a script the application runs on its own, such as a check after every load,
++ * grants the page neither.
++ *
++ * Call webkit_web_view_evaluate_javascript_finish() to get the result of the operation.
++ *
++ * Since: 2.56
++ */
++#else
++/**
++ * webkit_web_view_evaluate_javascript_without_user_gesture:
++ * @web_view: a #WebKitWebView
++ * @script: the script to evaluate
++ * @length: length of @script, or -1 if @script is a nul-terminated string
++ * @world_name: (nullable): the name of a #WebKitScriptWorld or %NULL to use the default
++ * @source_uri: (nullable): the source URI
++ * @cancellable: (nullable): a #GCancellable or %NULL to ignore
++ * @callback: (scope async): a #GAsyncReadyCallback to call when the script finished
++ * @user_data: the data to pass to callback function
++ *
++ * Asynchronously evaluate @script as webkit_web_view_evaluate_javascript() does, but without a user gesture.
++ *
++ * webkit_web_view_evaluate_javascript() runs @script as if the user had interacted with the page: while it runs, the
++ * script may do what only a user gesture allows, such as opening a window, and afterwards the page counts as one the
++ * user has interacted with, so it may ask for confirmation before the user leaves it. This function runs @script as
++ * the page's own scripts run, so that a script the application runs on its own, such as a check after every load,
++ * grants the page neither.
++ *
++ * Call webkit_web_view_evaluate_javascript_finish() to get the result of the operation.
++ *
++ * Since: 2.56
++ */
++#endif
++WEBKIT_API void
++webkit_web_view_evaluate_javascript_without_user_gesture
++                                                     (WebKitWebView             *web_view,
++                                                      const char                *script,
++                                                      gssize                     length,
++                                                      const char                *world_name,
++                                                      const char                *source_uri,
++                                                      GCancellable              *cancellable,
++                                                      GAsyncReadyCallback        callback,
++                                                      gpointer                   user_data);
++
+ WEBKIT_API JSCValue *
+ webkit_web_view_evaluate_javascript_finish           (WebKitWebView             *web_view,
+                                                       GAsyncResult              *result,
+@@ -688,6 +748,59 @@ webkit_web_view_call_async_javascript_function       (WebKitWebView
+                                                       GAsyncReadyCallback        callback,
+                                                       gpointer                   user_data);
+ 
++#if USE(GI_FINISH_FUNC_ANNOTATION)
++/**
++ * webkit_web_view_call_async_javascript_function_without_user_gesture: (finish-func call_async_javascript_function_finish)
++ * @web_view: a #WebKitWebView
++ * @body: the function body
++ * @length: length of @body, or -1 if @body is a nul-terminated string
++ * @arguments: (nullable): a #GVariant with format `a{sv}` storing the function arguments, or %NULL
++ * @world_name: (nullable): the name of a #WebKitScriptWorld or %NULL to use the default
++ * @source_uri: (nullable): the source URI
++ * @cancellable: (nullable): a #GCancellable or %NULL to ignore
++ * @callback: (scope async): a #GAsyncReadyCallback to call when the script finished
++ * @user_data: the data to pass to callback function
++ *
++ * Asynchronously call @body as webkit_web_view_call_async_javascript_function() does, but without a user gesture,
++ * as webkit_web_view_evaluate_javascript_without_user_gesture() explains.
++ *
++ * Call webkit_web_view_call_async_javascript_function_finish() to get the result of the operation.
++ *
++ * Since: 2.56
++ */
++#else
++/**
++ * webkit_web_view_call_async_javascript_function_without_user_gesture:
++ * @web_view: a #WebKitWebView
++ * @body: the function body
++ * @length: length of @body, or -1 if @body is a nul-terminated string
++ * @arguments: (nullable): a #GVariant with format `a{sv}` storing the function arguments, or %NULL
++ * @world_name: (nullable): the name of a #WebKitScriptWorld or %NULL to use the default
++ * @source_uri: (nullable): the source URI
++ * @cancellable: (nullable): a #GCancellable or %NULL to ignore
++ * @callback: (scope async): a #GAsyncReadyCallback to call when the script finished
++ * @user_data: the data to pass to callback function
++ *
++ * Asynchronously call @body as webkit_web_view_call_async_javascript_function() does, but without a user gesture,
++ * as webkit_web_view_evaluate_javascript_without_user_gesture() explains.
++ *
++ * Call webkit_web_view_call_async_javascript_function_finish() to get the result of the operation.
++ *
++ * Since: 2.56
++ */
++#endif
++WEBKIT_API void
++webkit_web_view_call_async_javascript_function_without_user_gesture
++                                                     (WebKitWebView             *web_view,
++                                                      const char                *body,
++                                                      gssize                     length,
++                                                      GVariant                  *arguments,
++                                                      const char                *world_name,
++                                                      const char                *source_uri,
++                                                      GCancellable              *cancellable,
++                                                      GAsyncReadyCallback        callback,
++                                                      gpointer                   user_data);
++
+ WEBKIT_API JSCValue *
+ webkit_web_view_call_async_javascript_function_finish(WebKitWebView             *web_view,
+                                                       GAsyncResult              *result,
+diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebViewInternal.h b/Source/WebKit/UIProcess/API/glib/WebKitWebViewInternal.h
+index dd77f47e15..9387f7f241 100644
+--- a/Source/WebKit/UIProcess/API/glib/WebKitWebViewInternal.h
++++ b/Source/WebKit/UIProcess/API/glib/WebKitWebViewInternal.h
+@@ -26,7 +26,6 @@
+ 
+ typedef struct _WebKitWebView WebKitWebView;
+ 
+-WK_EXPORT void webkitWebViewRunJavascriptWithoutForcedUserGestures(WebKitWebView*, const gchar*, GCancellable*, GAsyncReadyCallback, gpointer);
+ typedef void (*ForceRepaintCallback) (gpointer userData);
+ WK_EXPORT void webkitWebViewForceRepaintForTesting(WebKitWebView*, ForceRepaintCallback, gpointer userData);
+ WK_EXPORT void webkitSetCachedProcessSuspensionDelayForTesting(double seconds);
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestUIClient.cpp b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestUIClient.cpp
+index 97827a9403..e5d49977e9 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestUIClient.cpp
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestUIClient.cpp
+@@ -761,10 +761,8 @@ static void testWebViewJavaScriptDialogs(UIClientTest* test, gconstpointer)
+     static const char* jsAlertFormat = "alert('%s')";
+     static const char* jsConfirmFormat = "do { confirmed = confirm('%s'); } while (!confirmed); alert('confirmed');";
+     static const char* jsPromptFormat = "alert(prompt('%s', 'default'));";
+-#if PLATFORM(GTK)
+     static const char* htmlOnBeforeUnloadFormat =
+         "<html><body onbeforeunload=\"return beforeUnloadHandler();\"><input id=\"testInput\" type=\"text\"></input><script>function beforeUnloadHandler() { return \"%s\"; }</script></body></html>";
+-#endif
+ 
+     for (unsigned i = 0; i <= 1; ++i) {
+         test->m_delayedScriptDialogs = !!i;
+@@ -796,12 +794,29 @@ static void testWebViewJavaScriptDialogs(UIClientTest* test, gconstpointer)
+ 
+     test->m_delayedScriptDialogs = false;
+ 
+-    // FIXME: implement simulateUserInteraction in WPE.
+-#if PLATFORM(GTK)
++    // A page asks before it is left only once the user interacted with it, which a script run with a user gesture
++    // counts as, and a script run without one does not.
+     test->m_scriptDialogType = WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM;
+     GUniquePtr<char> beforeUnloadDialogHTML(g_strdup_printf(htmlOnBeforeUnloadFormat, kBeforeUnloadConfirmDialogMessage));
+     test->loadHtml(beforeUnloadDialogHTML.get(), nullptr);
+     test->waitUntilLoadFinished();
++    test->runJavaScriptWithoutUserGestureAndWaitUntilFinished("document.getElementById('testInput').focus()", nullptr);
++    test->m_scriptDialogConfirmed = false;
++    test->loadHtml("<html></html>", nullptr);
++    test->waitUntilLoadFinished();
++    g_assert_false(test->m_scriptDialogConfirmed);
++
++    test->loadHtml(beforeUnloadDialogHTML.get(), nullptr);
++    test->waitUntilLoadFinished();
++    test->runJavaScriptAndWaitUntilFinished("document.getElementById('testInput').focus()", nullptr);
++    test->loadHtml("<html></html>", nullptr);
++    test->waitUntilLoadFinished();
++    g_assert_true(test->m_scriptDialogConfirmed);
++
++    // FIXME: implement simulateUserInteraction in WPE.
++#if PLATFORM(GTK)
++    test->loadHtml(beforeUnloadDialogHTML.get(), nullptr);
++    test->waitUntilLoadFinished();
+ 
+     // Reload should trigger onbeforeunload.
+ #if 0
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitPolicyClient.cpp b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitPolicyClient.cpp
+index baae249dcb..6d71c3f5f0 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitPolicyClient.cpp
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitPolicyClient.cpp
+@@ -141,7 +141,7 @@ public:
+ 
+     bool runJSAndWaitForAutoPlayed(const char* script)
+     {
+-        runJavaScriptWithoutForcedUserGesturesAndWaitUntilFinished(script, nullptr);
++        runJavaScriptWithoutUserGestureAndWaitUntilFinished(script, nullptr);
+ 
+         // Spin until autoplay status is reported, the run JS API can
+         // complete its main loop before the promises in autoplay-check fire.
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitWebView.cpp b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitWebView.cpp
+index a646b0d6a4..187088fc32 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitWebView.cpp
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitWebView.cpp
+@@ -897,6 +897,51 @@ static void testWebViewRunJavaScript(WebViewTest* test, gconstpointer)
+     }
+ }
+ 
++static void testWebViewRunJavaScriptWithoutUserGesture(WebViewTest* test, gconstpointer)
++{
++    test->loadHtml("<html><body></body></html>", "file:///");
++    test->waitUntilLoadFinished();
++
++    // Without a user gesture, the script has no transient activation, and the page gets no sticky activation.
++    GUniqueOutPtr<GError> error;
++    JSCValue* value = test->runJavaScriptWithoutUserGestureAndWaitUntilFinished("navigator.userActivation.isActive", &error.outPtr());
++    g_assert_nonnull(value);
++    test->assertObjectIsDeletedWhenTestFinishes(G_OBJECT(value));
++    g_assert_no_error(error.get());
++    g_assert_false(WebViewTest::javascriptResultToBoolean(value));
++
++    value = test->runAsyncJavaScriptFunctionWithoutUserGestureAndWaitUntilFinished("return navigator.userActivation.isActive;", nullptr, nullptr, &error.outPtr());
++    g_assert_nonnull(value);
++    test->assertObjectIsDeletedWhenTestFinishes(G_OBJECT(value));
++    g_assert_no_error(error.get());
++    g_assert_false(WebViewTest::javascriptResultToBoolean(value));
++
++    value = test->runAsyncJavaScriptFunctionWithoutUserGestureAndWaitUntilFinished("return navigator.userActivation.isActive;", nullptr, "WebExtensionTestScriptWorld", &error.outPtr());
++    g_assert_nonnull(value);
++    test->assertObjectIsDeletedWhenTestFinishes(G_OBJECT(value));
++    g_assert_no_error(error.get());
++    g_assert_false(WebViewTest::javascriptResultToBoolean(value));
++
++    value = test->runJavaScriptWithoutUserGestureAndWaitUntilFinished("navigator.userActivation.hasBeenActive", &error.outPtr());
++    g_assert_nonnull(value);
++    test->assertObjectIsDeletedWhenTestFinishes(G_OBJECT(value));
++    g_assert_no_error(error.get());
++    g_assert_false(WebViewTest::javascriptResultToBoolean(value));
++
++    // With a user gesture, the script has transient activation, and the page keeps sticky activation.
++    value = test->runJavaScriptAndWaitUntilFinished("navigator.userActivation.isActive", &error.outPtr());
++    g_assert_nonnull(value);
++    test->assertObjectIsDeletedWhenTestFinishes(G_OBJECT(value));
++    g_assert_no_error(error.get());
++    g_assert_true(WebViewTest::javascriptResultToBoolean(value));
++
++    value = test->runJavaScriptWithoutUserGestureAndWaitUntilFinished("navigator.userActivation.hasBeenActive", &error.outPtr());
++    g_assert_nonnull(value);
++    test->assertObjectIsDeletedWhenTestFinishes(G_OBJECT(value));
++    g_assert_no_error(error.get());
++    g_assert_true(WebViewTest::javascriptResultToBoolean(value));
++}
++
+ class FullScreenClientTest: public WebViewTest {
+ public:
+     MAKE_GLIB_TEST_FIXTURE(FullScreenClientTest);
+@@ -2837,6 +2882,7 @@ void beforeAll()
+     WebViewTest::add("WebKitWebView", "zoom-level", testWebViewZoomLevel);
+     WebViewTest::add("WebKitWebView", "magnification", testWebViewMagnification);
+     WebViewTest::add("WebKitWebView", "run-javascript", testWebViewRunJavaScript);
++    WebViewTest::add("WebKitWebView", "run-javascript-without-user-gesture", testWebViewRunJavaScriptWithoutUserGesture);
+     WebViewTest::add("WebKitWebView", "run-async-js-functions", testWebViewRunAsyncFunctions);
+ #if ENABLE(FULLSCREEN_API)
+     FullScreenClientTest::add("WebKitWebView", "fullscreen", testWebViewFullScreen);
+diff --git a/Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.cpp b/Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.cpp
+index 9af786a2ec..2327ad30c0 100644
+--- a/Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.cpp
++++ b/Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.cpp
+@@ -21,7 +21,6 @@
+ #include "config.h"
+ #include "WebViewTest.h"
+ 
+-#include <WebKitWebViewInternal.h>
+ #include <wtf/URL.h>
+ #include <wtf/glib/GLibExtras.h>
+ 
+@@ -397,11 +396,20 @@ JSCValue* WebViewTest::runAsyncJavaScriptFunctionInWorldAndWaitUntilFinished(con
+     return m_javascriptResult.get();
+ }
+ 
+-JSCValue* WebViewTest::runJavaScriptWithoutForcedUserGesturesAndWaitUntilFinished(const char* javascript, GError** error)
++JSCValue* WebViewTest::runJavaScriptWithoutUserGestureAndWaitUntilFinished(const char* javascript, GError** error)
+ {
+     m_javascriptResult = nullptr;
+     m_javascriptError = error;
+-    webkitWebViewRunJavascriptWithoutForcedUserGestures(m_webView.get(), javascript, nullptr, reinterpret_cast<GAsyncReadyCallback>(runJavaScriptReadyCallback), this);
++    webkit_web_view_evaluate_javascript_without_user_gesture(m_webView.get(), javascript, -1, nullptr, nullptr, nullptr, reinterpret_cast<GAsyncReadyCallback>(runJavaScriptReadyCallback), this);
++    g_main_loop_run(m_mainLoop);
++    return m_javascriptResult.get();
++}
++
++JSCValue* WebViewTest::runAsyncJavaScriptFunctionWithoutUserGestureAndWaitUntilFinished(const char* body, GVariant* arguments, const char* world, GError** error)
++{
++    m_javascriptResult = nullptr;
++    m_javascriptError = error;
++    webkit_web_view_call_async_javascript_function_without_user_gesture(m_webView.get(), body, -1, arguments, world, nullptr, nullptr, reinterpret_cast<GAsyncReadyCallback>(runAsyncJavaScriptFunctionInWorldReadyCallback), this);
+     g_main_loop_run(m_mainLoop);
+     return m_javascriptResult.get();
+ }
+diff --git a/Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.h b/Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.h
+index 73b1e31233..8e45243f7a 100644
+--- a/Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.h
++++ b/Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.h
+@@ -100,7 +100,8 @@ public:
+     JSCValue* runJavaScriptFromGResourceAndWaitUntilFinished(const char* resource, GError**);
+     JSCValue* runJavaScriptInWorldAndWaitUntilFinished(const char* javascript, const char* world, const char* sourceURI, GError**);
+     JSCValue* runAsyncJavaScriptFunctionInWorldAndWaitUntilFinished(const char* body, GVariant* arguments, const char* world, GError**);
+-    JSCValue* runJavaScriptWithoutForcedUserGesturesAndWaitUntilFinished(const char* javascript, GError**);
++    JSCValue* runJavaScriptWithoutUserGestureAndWaitUntilFinished(const char* javascript, GError**);
++    JSCValue* runAsyncJavaScriptFunctionWithoutUserGestureAndWaitUntilFinished(const char* body, GVariant* arguments, const char* world, GError**);
+     void runJavaScriptAndWait(const char* javascript);
+ 
+     // Javascript result helpers.
+-- 
+2.53.0
+

@@ -90,6 +90,7 @@ class Recipe(recipe.Recipe):
         'wpewebkit/0007-WPE-Android-Let-hidden-pages-that-change-their-title.patch',
         'wpewebkit/0008-GTK-WPE-Touches-set-active-and-leave-hover-to-the-mo.patch',
         'wpewebkit/0009-GStreamer-Run-Web-Audio-at-the-rate-of-the-default-a.patch',
+        'wpewebkit/0010-GLib-Add-API-to-run-scripts-without-a-user-gesture.patch',
     ]
 
     files_libs = [
