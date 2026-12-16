@@ -53,7 +53,7 @@ and the same two for `wpewebkit-deps`.
 ## Releases
 
 CI builds every pull request.
-When a pull request is merged, CI uploads the packages to `https://wpewebkit.org/android/bootstrap/<version>/`.
+To upload the packages to `https://wpewebkit.org/android/bootstrap/<version>/`, run the Build and Deploy workflow by hand on the merged branch, with `upload_packages` set to `yes`.
 
 To bump WebKit:
 
