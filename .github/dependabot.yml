@@ -1,0 +1,13 @@
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # A broken or tampered release is usually withdrawn within a week.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
