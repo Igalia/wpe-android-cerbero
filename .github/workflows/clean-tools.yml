@@ -1,23 +1,34 @@
 name: Clean Build Tools
+
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   clean:
-    runs-on: self-hosted
+    runs-on: [self-hosted, wpe-android-cerbero]
+    timeout-minutes: 30
     strategy:
       matrix:
         target: [arm64, x86_64]
     steps:
-      - name: Fetch source code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Setup Cerbero
+
+      - name: Set up Cerbero
         uses: ./.github/actions/setup-cerbero
         with:
           target_arch: ${{ matrix.target }}
-      - name: Clean Build Tools
+
+      - name: Clean the build tools
         run: |
-          ./cerbero-uninstalled -t -c local.cbc -c "${ANDROID_CONFIG}" \
+          ./cerbero-uninstalled -t -c local.cbc -c "$ANDROID_CONFIG" \
             wipe --keep-sources --build-tools --force
