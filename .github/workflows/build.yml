@@ -63,13 +63,10 @@ jobs:
           path: ./wpewebkit*-android-${{ matrix.target }}*
           if-no-files-found: error
 
-      # A failed upload only leaves a warning in the summary.
       - name: Upload the packages to wpewebkit.org
         if: inputs.upload_packages == 'yes' || inputs.upload_packages == 'dry-run'
         env:
           UPLOAD_DRY_RUN: ${{ inputs.upload_packages == 'dry-run' }}
           UPLOAD_KEY_PASSWD: ${{ secrets.UPLOAD_KEY_PASSWD }}
           UPLOAD_SSH_KNOWN_HOSTS: ${{ secrets.UPLOAD_SSH_KNOWN_HOSTS }}
-        run: |
-          python3 .github/scripts/upload.py "./wpewebkit*-android-${{ matrix.target }}*" || \
-            echo "**:warning: WARNING :warning:** Cannot upload ./wpewebkit*-android-${{ matrix.target }}... files to wpewebkit.org" >> "$GITHUB_STEP_SUMMARY"
+        run: python3 .github/scripts/upload.py "./wpewebkit*-android-${{ matrix.target }}*"
