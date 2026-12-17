@@ -1,0 +1,1429 @@
+From c08188c2bd8a0480bf759ac6cc5d24f1688160f6 Mon Sep 17 00:00:00 2001
+From: "Alejandro G. Castro" <alex@igalia.com>
+Date: Thu, 17 Dec 2026 14:41:26 +0100
+Subject: [PATCH] [GTK][WPE] Tell the system how long compositor frames take:
+ performance hints on Android, utilization clamps on Linux
+ https://bugs.webkit.org/show_bug.cgi?id=336277
+
+Reviewed by NOBODY (OOPS!).
+
+The compositor thread works in short executions, painting a frame or a
+slice of pre-rendered tiles, and a CPU frequency governor that follows
+past load leaves such a thread at a low clock: a burst that needs more
+than a frame period takes several, and the frames it holds back show as
+jank, mostly while doing scrolling animations.
+
+Android's performance hint API (ADPF), which SurfaceFlinger, HWUI and
+Chrome use, lets a thread report how long each frame of work took
+against how long it should take, so that the system raises the clock,
+and moves the thread to a faster core, before it misses frames. Linux
+has no such API, but it has the mechanism ADPF uses on many Android
+devices, the minimum utilization clamp (uclamp.min), which threads may
+set on threads of their own process, and which WTF already sets from
+each thread's QOS since 319617@main. The compositor's work queue has the
+Default QOS, a 20% clamp, whatever its frames need.
+
+Add WTF::PerformanceHintSession. On Android it is an APerformanceHint
+session, looked up at run time since it needs API level 33. On Linux it
+raises the thread's clamp above the floor of its QOS at once, in
+proportion to how far the work overran the target, as work takes about
+as much longer as the clock is slower, and brings it back down an eighth
+of the way per report once the work takes less than three quarters of
+the target, but no more often than every 100 ms, as Android batches the
+reports of its sessions, so that frames around the target do not move
+the clamp every frame. When no work has been reported for 100 ms the
+thread gets its floor back, so that an idle or hidden page does not keep
+it raised. As only the schedutil governor sets the clock from the
+utilization that the clamp raises, Linux gets a session only when a CPU
+frequency policy uses it, which leaves out the hardware-managed modes of
+most x86 desktops (intel_pstate and amd-pstate in active mode) and the
+boards that default to ondemand, and only when the kernel was built with
+CONFIG_UCLAMP_TASK. Elsewhere it does nothing.
+WEBKIT_DISABLE_PERFORMANCE_HINTS turns them off.
+
+The ThreadedCompositor reports each frame against the time it has: one
+display refresh while compositor-driven work (scrolling, animations,
+video) asks for frames at the display's pace, and otherwise one interval
+of the page's rendering updates, which run near 60 fps on faster
+displays. The drawing area passes both rates when they change. Tile
+work counts only when a frame had to wait for it.
+
+Test: Tools/TestWebKitAPI/Tests/WTF/Threading.cpp
+
+* Source/WTF/wtf/CMakeLists.txt:
+* Source/WTF/wtf/PerformanceHintSession.cpp: Added.
+(WTF::performanceHintFunctions):
+(WTF::defaultCPUFrequencyDirectory):
+(WTF::cpuFrequencyDirectory):
+(WTF::someCPUFrequencyPolicyUsesSchedutil):
+(WTF::PerformanceHintSession::create):
+(WTF::PerformanceHintSession::PerformanceHintSession):
+(WTF::PerformanceHintSession::~PerformanceHintSession):
+(WTF::PerformanceHintSession::setCPUFrequencyDirectoryForTesting):
+(WTF::PerformanceHintSession::stopBoosting):
+(WTF::PerformanceHintSession::updateTargetWorkDuration):
+(WTF::PerformanceHintSession::reportActualWorkDuration):
+* Source/WTF/wtf/PerformanceHintSession.h: Added.
+* Source/WTF/wtf/PlatformGTK.cmake:
+* Source/WTF/wtf/PlatformWPE.cmake:
+* Source/WTF/wtf/Threading.h:
+* Source/WTF/wtf/linux/HighPriorityThreads.cpp:
+(WTF::HighPriorityThreads::applyState):
+* Source/WTF/wtf/linux/HighPriorityThreads.h:
+* Source/WTF/wtf/linux/SchedAttr.h: Copied from Source/WTF/wtf/posix/ThreadingPOSIX.cpp.
+* Source/WTF/wtf/posix/ThreadingPOSIX.cpp:
+(WTF::schedulingAttributesForQOS):
+(WTF::schedulingAttributesFor):
+(WTF::Thread::utilizationMinimumFloor const):
+(WTF::Thread::setUtilizationMinimumBoost):
+(WTF::Thread::updateSchedulingAttributes):
+* Source/WTF/wtf/win/ThreadingWin.cpp:
+(WTF::Thread::updateSchedulingAttributes):
+* Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp:
+(WebKit::DrawingAreaCoordinatedGraphics::renderingUpdateFramesPerSecondChanged):
+* Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.h:
+* Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/FrameRenderer.h:
+(WebKit::FrameRenderer::renderingUpdateFramesPerSecondChanged):
+* Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.cpp:
+(WebKit::LayerTreeHost::renderingUpdateFramesPerSecondChanged):
+* Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.h:
+* Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp:
+(WebKit::ThreadedCompositor::frameIntervalsForPage):
+(WebKit::ThreadedCompositor::ThreadedCompositor):
+(WebKit::ThreadedCompositor::invalidate):
+(WebKit::ThreadedCompositor::startRenderTimer):
+(WebKit::ThreadedCompositor::preRenderedTilesDidChange):
+(WebKit::ThreadedCompositor::renderLayerTree):
+(WebKit::ThreadedCompositor::reportFrameWork):
+(WebKit::ThreadedCompositor::frameRatesDidChange):
+* Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h:
+* Tools/TestWebKitAPI/Tests/WTF/Threading.cpp:
+(TestWebKitAPI::FakeCPUFrequencyPolicies::FakeCPUFrequencyPolicies):
+(TestWebKitAPI::FakeCPUFrequencyPolicies::~FakeCPUFrequencyPolicies):
+(TestWebKitAPI::FakeCPUFrequencyPolicies::addPolicyReadingFrom):
+(TestWebKitAPI::FakeCPUFrequencyPolicies::addPolicy):
+(TestWebKitAPI::FakeCPUFrequencyPolicies::createDirectory):
+(TestWebKitAPI::TEST(WTF_Thread, PerformanceHintSessionNeedsSchedutil)):
+(TestWebKitAPI::TEST(WTF_Thread, PerformanceHintSessionReadsGovernorWhoseSizeIsUnknown)):
+(TestWebKitAPI::TEST(WTF_Thread, PerformanceHintSessionClampsWhileWorkOverruns)):
+(TestWebKitAPI::TEST(WTF_Thread, PerformanceHintSessionClampFallsWhenReportsStop)):
+(TestWebKitAPI::TEST(WTF_Thread, PerformanceHintSessionBoostSurvivesQOSChange)):
+---
+ Source/WTF/wtf/CMakeLists.txt                 |   3 +
+ Source/WTF/wtf/PerformanceHintSession.cpp     | 263 ++++++++++++++++++
+ Source/WTF/wtf/PerformanceHintSession.h       |  82 ++++++
+ Source/WTF/wtf/PlatformGTK.cmake              |   1 +
+ Source/WTF/wtf/PlatformWPE.cmake              |   1 +
+ Source/WTF/wtf/Threading.h                    |   6 +-
+ Source/WTF/wtf/linux/HighPriorityThreads.cpp  |   2 +-
+ Source/WTF/wtf/linux/HighPriorityThreads.h    |   2 +-
+ Source/WTF/wtf/linux/SchedAttr.h              |  75 +++++
+ Source/WTF/wtf/posix/ThreadingPOSIX.cpp       |  89 +++---
+ Source/WTF/wtf/win/ThreadingWin.cpp           |   2 +-
+ .../DrawingAreaCoordinatedGraphicsGLib.cpp    |   8 +
+ .../DrawingAreaCoordinatedGraphicsGLib.h      |   1 +
+ .../CoordinatedGraphics/FrameRenderer.h       |   1 +
+ .../CoordinatedGraphics/LayerTreeHost.cpp     |   5 +
+ .../CoordinatedGraphics/LayerTreeHost.h       |   1 +
+ .../ThreadedCompositor.cpp                    |  73 ++++-
+ .../CoordinatedGraphics/ThreadedCompositor.h  |  24 ++
+ Tools/TestWebKitAPI/Tests/WTF/Threading.cpp   | 252 ++++++++++++++++-
+ 19 files changed, 841 insertions(+), 50 deletions(-)
+ create mode 100644 Source/WTF/wtf/PerformanceHintSession.cpp
+ create mode 100644 Source/WTF/wtf/PerformanceHintSession.h
+ create mode 100644 Source/WTF/wtf/linux/SchedAttr.h
+
+diff --git a/Source/WTF/wtf/CMakeLists.txt b/Source/WTF/wtf/CMakeLists.txt
+index 169746b30755..430394d8e21b 100644
+--- a/Source/WTF/wtf/CMakeLists.txt
++++ b/Source/WTF/wtf/CMakeLists.txt
+@@ -243,6 +243,7 @@ set(WTF_PUBLIC_HEADERS
+     ParallelJobsOpenMP.h
+     ParallelVectorIterator.h
+     ParkingLot.h
++    PerformanceHintSession.h
+     PlainGregorianDateTime.h
+     Platform.h
+     PlatformCallingConventions.h
+@@ -593,6 +594,7 @@ set(WTF_SOURCES
+     ParallelHelperPool.cpp
+     ParallelJobsGeneric.cpp
+     ParkingLot.cpp
++    PerformanceHintSession.cpp
+     PlainGregorianDateTime.cpp
+     PreciseSum.cpp
+     PrintStream.cpp
+@@ -787,6 +789,7 @@ elseif (CMAKE_SYSTEM_NAME MATCHES "Linux")
+         linux/CurrentProcessMemoryStatus.h
+         linux/HighPriorityThreads.h
+         linux/ProcessMemoryFootprint.h
++        linux/SchedAttr.h
+     )
+ endif ()
+ 
+diff --git a/Source/WTF/wtf/PerformanceHintSession.cpp b/Source/WTF/wtf/PerformanceHintSession.cpp
+new file mode 100644
+index 000000000000..0b65d242cc09
+--- /dev/null
++++ b/Source/WTF/wtf/PerformanceHintSession.cpp
+@@ -0,0 +1,263 @@
++/*
++ * Copyright (C) 2026 Igalia S.L.
++ *
++ *  This library is free software; you can redistribute it and/or
++ *  modify it under the terms of the GNU Library General Public
++ *  License as published by the Free Software Foundation; either
++ *  version 2 of the License, or (at your option) any later version.
++ *
++ *  This library is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ *  Library General Public License for more details.
++ *
++ *  You should have received a copy of the GNU Library General Public License
++ *  along with this library; see the file COPYING.LIB.  If not, write to
++ *  the Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
++ *  Boston, MA 02110-1301, USA.
++ */
++
++#include "config.h"
++#include <wtf/PerformanceHintSession.h>
++
++#include <algorithm>
++#include <cstdlib>
++#include <wtf/Logging.h>
++#include <wtf/TZoneMallocInlines.h>
++#include <wtf/text/UTF8CStringView.h>
++
++#if OS(ANDROID)
++#include <dlfcn.h>
++#include <wtf/Threading.h>
++#elif OS(LINUX)
++#include <cmath>
++#include <wtf/FileHandle.h>
++#include <wtf/FileSystem.h>
++#include <wtf/NeverDestroyed.h>
++#include <wtf/linux/SchedAttr.h>
++#include <wtf/text/StringView.h>
++#endif
++
++#if OS(ANDROID)
++struct APerformanceHintManager;
++#endif
++
++namespace WTF {
++
++WTF_MAKE_TZONE_ALLOCATED_IMPL(PerformanceHintSession);
++
++#if OS(ANDROID)
++// APerformanceHint needs API level 33, newer than the oldest WebKit runs on: look it up at run time.
++struct PerformanceHintFunctions {
++    APerformanceHintManager* (*getManager)() { nullptr };
++    APerformanceHintSession* (*createSession)(APerformanceHintManager*, const int32_t*, size_t, int64_t) { nullptr };
++    int (*updateTargetWorkDuration)(APerformanceHintSession*, int64_t) { nullptr };
++    int (*reportActualWorkDuration)(APerformanceHintSession*, int64_t) { nullptr };
++    void (*closeSession)(APerformanceHintSession*) { nullptr };
++};
++
++static const PerformanceHintFunctions* performanceHintFunctions()
++{
++    static const PerformanceHintFunctions* functions = [] -> const PerformanceHintFunctions* {
++        void* library = dlopen("libandroid.so", RTLD_NOW);
++        if (!library)
++            return nullptr;
++
++        static PerformanceHintFunctions loaded;
++        loaded.getManager = reinterpret_cast<decltype(loaded.getManager)>(dlsym(library, "APerformanceHint_getManager"));
++        loaded.createSession = reinterpret_cast<decltype(loaded.createSession)>(dlsym(library, "APerformanceHint_createSession"));
++        loaded.updateTargetWorkDuration = reinterpret_cast<decltype(loaded.updateTargetWorkDuration)>(dlsym(library, "APerformanceHint_updateTargetWorkDuration"));
++        loaded.reportActualWorkDuration = reinterpret_cast<decltype(loaded.reportActualWorkDuration)>(dlsym(library, "APerformanceHint_reportActualWorkDuration"));
++        loaded.closeSession = reinterpret_cast<decltype(loaded.closeSession)>(dlsym(library, "APerformanceHint_closeSession"));
++        if (!loaded.getManager || !loaded.createSession || !loaded.updateTargetWorkDuration || !loaded.reportActualWorkDuration || !loaded.closeSession)
++            return nullptr;
++        return &loaded;
++    }();
++    return functions;
++}
++#elif OS(LINUX)
++// So that a clamp of 0 can rise too.
++static constexpr uint32_t s_minimumRaisedUtilizationMinimum = utilizationScale / 16;
++static constexpr double s_lowerBelowTargetRatio = 0.75;
++static constexpr uint32_t s_lowerDivisor = 8;
++// Only lowering waits, so that frames around the target do not move the clamp on every frame.
++static constexpr Seconds s_loweringInterval = 100_ms;
++static constexpr Seconds s_staleInterval = 100_ms;
++
++static String defaultCPUFrequencyDirectory()
++{
++    return "/sys/devices/system/cpu/cpufreq"_s;
++}
++
++static String& cpuFrequencyDirectory()
++{
++    static NeverDestroyed<String> directory { defaultCPUFrequencyDirectory() };
++    return directory;
++}
++
++static bool someCPUFrequencyPolicyUsesSchedutil()
++{
++    auto& directory = cpuFrequencyDirectory();
++    for (auto& name : FileSystem::listDirectory(directory)) {
++        if (!name.startsWith("policy"_s))
++            continue;
++        std::array<StringView, 2> components { name, "scaling_governor"_s };
++        auto file = FileSystem::openFile(FileSystem::pathByAppendingComponents(directory, components), FileSystem::FileOpenMode::Read);
++        // Its size is not the length of its contents, as for other sysfs files: read what a governor name fits in.
++        std::array<uint8_t, 32> governor { };
++        size_t length = file ? static_cast<size_t>(file.read(governor).value_or(0)) : 0;
++        if (StringView(byteCast<Latin1Character>(std::span { governor }.first(length))).trim(isASCIIWhitespace<char16_t>) == "schedutil"_s)
++            return true;
++    }
++    return false;
++}
++#endif
++
++std::unique_ptr<PerformanceHintSession> PerformanceHintSession::create(Thread& thread, Seconds targetWorkDuration)
++{
++    static const bool disabled = [] {
++        auto value = UTF8CStringView::unsafeFromUTF8(getenv("WEBKIT_DISABLE_PERFORMANCE_HINTS"));
++        return !value.isNull() && value != "0"_s;
++    }();
++    if (disabled)
++        return nullptr;
++
++#if OS(ANDROID)
++    auto* functions = performanceHintFunctions();
++    if (!functions)
++        return nullptr;
++
++    auto* manager = functions->getManager();
++    if (!manager)
++        return nullptr;
++
++    int32_t threadID = thread.id();
++    auto* nativeSession = functions->createSession(manager, &threadID, 1, std::max<int64_t>(targetWorkDuration.nanosecondsAs<int64_t>(), 1));
++    if (!nativeSession) {
++        RELEASE_LOG_WITH_LEVEL(Threading, WTFLogLevel::Info, "The system did not create a performance hint session");
++        return nullptr;
++    }
++
++    return std::unique_ptr<PerformanceHintSession>(new PerformanceHintSession(nativeSession, targetWorkDuration));
++#elif OS(LINUX)
++    if (!someCPUFrequencyPolicyUsesSchedutil()) {
++        RELEASE_LOG_WITH_LEVEL(Threading, WTFLogLevel::Info, "No CPU frequency policy uses the schedutil governor, so utilization clamps would not raise the clock");
++        return nullptr;
++    }
++
++    if (!thread.setUtilizationMinimumBoost(0))
++        return nullptr;
++
++    return std::unique_ptr<PerformanceHintSession>(new PerformanceHintSession(thread, targetWorkDuration));
++#else
++    UNUSED_PARAM(thread);
++    UNUSED_PARAM(targetWorkDuration);
++    return nullptr;
++#endif
++}
++
++#if OS(ANDROID)
++PerformanceHintSession::PerformanceHintSession(APerformanceHintSession* session, Seconds targetWorkDuration)
++    : m_targetWorkDuration(targetWorkDuration)
++    , m_session(session)
++{
++}
++
++PerformanceHintSession::~PerformanceHintSession()
++{
++    performanceHintFunctions()->closeSession(m_session);
++}
++
++void PerformanceHintSession::updateTargetWorkDuration(Seconds targetWorkDuration)
++{
++    if (targetWorkDuration == m_targetWorkDuration || targetWorkDuration <= 0_s)
++        return;
++
++    m_targetWorkDuration = targetWorkDuration;
++    performanceHintFunctions()->updateTargetWorkDuration(m_session, targetWorkDuration.nanosecondsAs<int64_t>());
++}
++
++void PerformanceHintSession::reportActualWorkDuration(Seconds actualWorkDuration)
++{
++    // The system rejects durations that are not positive.
++    performanceHintFunctions()->reportActualWorkDuration(m_session, std::max<int64_t>(actualWorkDuration.nanosecondsAs<int64_t>(), 1));
++}
++#elif OS(LINUX)
++PerformanceHintSession::PerformanceHintSession(Thread& thread, Seconds targetWorkDuration)
++    : m_targetWorkDuration(targetWorkDuration)
++    , m_thread(thread)
++    , m_staleTimer(RunLoop::currentSingleton(), "PerformanceHintSession::StaleTimer"_s, [this] {
++        stopBoosting();
++    })
++{
++}
++
++PerformanceHintSession::~PerformanceHintSession()
++{
++    stopBoosting();
++}
++
++void PerformanceHintSession::setCPUFrequencyDirectoryForTesting(const String& directory)
++{
++    cpuFrequencyDirectory() = directory.isNull() ? defaultCPUFrequencyDirectory() : directory;
++}
++
++void PerformanceHintSession::stopBoosting()
++{
++    m_wantedUtilizationMinimum = 0;
++    if (!m_utilizationMinimumBoost)
++        return;
++
++    m_utilizationMinimumBoost = 0;
++    m_lastChange = MonotonicTime::now();
++    m_thread->setUtilizationMinimumBoost(0);
++}
++
++void PerformanceHintSession::updateTargetWorkDuration(Seconds targetWorkDuration)
++{
++    m_targetWorkDuration = targetWorkDuration;
++}
++
++void PerformanceHintSession::reportActualWorkDuration(Seconds actualWorkDuration)
++{
++    if (m_targetWorkDuration <= 0_s)
++        return;
++
++    m_staleTimer.startOneShot(s_staleInterval);
++
++    auto floor = m_thread->utilizationMinimumFloor();
++    auto applied = std::max(floor, m_utilizationMinimumBoost);
++    auto wanted = std::max(floor, m_wantedUtilizationMinimum);
++    double ratio = actualWorkDuration / m_targetWorkDuration;
++    if (ratio > 1) {
++        // Work takes about as much longer as the clock is slower: scale the clamp it ran with by the overrun.
++        auto raised = std::max<double>(s_minimumRaisedUtilizationMinimum, std::ceil(applied * ratio));
++        wanted = static_cast<uint32_t>(std::min<double>(utilizationScale, raised));
++    } else if (ratio < s_lowerBelowTargetRatio && wanted > floor)
++        wanted -= std::max<uint32_t>(1, (wanted - floor) / s_lowerDivisor);
++    m_wantedUtilizationMinimum = wanted;
++
++    if (wanted == applied)
++        return;
++    auto now = MonotonicTime::now();
++    if (wanted < applied && now - m_lastChange < s_loweringInterval)
++        return;
++    m_lastChange = now;
++    m_utilizationMinimumBoost = wanted > floor ? wanted : 0;
++    m_thread->setUtilizationMinimumBoost(m_utilizationMinimumBoost);
++}
++#else
++PerformanceHintSession::~PerformanceHintSession() = default;
++
++void PerformanceHintSession::updateTargetWorkDuration(Seconds)
++{
++    ASSERT_NOT_REACHED();
++}
++
++void PerformanceHintSession::reportActualWorkDuration(Seconds)
++{
++    ASSERT_NOT_REACHED();
++}
++#endif
++
++} // namespace WTF
+diff --git a/Source/WTF/wtf/PerformanceHintSession.h b/Source/WTF/wtf/PerformanceHintSession.h
+new file mode 100644
+index 000000000000..d76248c1fd8e
+--- /dev/null
++++ b/Source/WTF/wtf/PerformanceHintSession.h
+@@ -0,0 +1,82 @@
++/*
++ * Copyright (C) 2026 Igalia S.L.
++ *
++ *  This library is free software; you can redistribute it and/or
++ *  modify it under the terms of the GNU Library General Public
++ *  License as published by the Free Software Foundation; either
++ *  version 2 of the License, or (at your option) any later version.
++ *
++ *  This library is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ *  Library General Public License for more details.
++ *
++ *  You should have received a copy of the GNU Library General Public License
++ *  along with this library; see the file COPYING.LIB.  If not, write to
++ *  the Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
++ *  Boston, MA 02110-1301, USA.
++ */
++
++#pragma once
++
++#include <memory>
++#include <wtf/Noncopyable.h>
++#include <wtf/Seconds.h>
++#include <wtf/TZoneMalloc.h>
++
++#if OS(ANDROID)
++struct APerformanceHintSession;
++#elif OS(LINUX)
++#include <wtf/MonotonicTime.h>
++#include <wtf/RunLoop.h>
++#include <wtf/Threading.h>
++#endif
++
++namespace WTF {
++
++class Thread;
++
++// Tells the system how long a thread's recurring work takes against its target, so that it raises the clock in
++// time: an ADPF session on Android, a boost of the thread's uclamp.min on Linux. Use a session from one thread.
++class PerformanceHintSession {
++    WTF_MAKE_TZONE_ALLOCATED_EXPORT(PerformanceHintSession, WTF_EXPORT_PRIVATE);
++    WTF_MAKE_NONCOPYABLE(PerformanceHintSession);
++public:
++    // Null when the system has no performance hints, or WEBKIT_DISABLE_PERFORMANCE_HINTS is set and not 0. On Linux,
++    // the clamps only move the clock when a CPU frequency policy uses the schedutil governor.
++    WTF_EXPORT_PRIVATE static std::unique_ptr<PerformanceHintSession> create(Thread&, Seconds targetWorkDuration);
++    WTF_EXPORT_PRIVATE ~PerformanceHintSession();
++
++    WTF_EXPORT_PRIVATE void updateTargetWorkDuration(Seconds);
++    WTF_EXPORT_PRIVATE void reportActualWorkDuration(Seconds);
++
++#if OS(LINUX) && !OS(ANDROID)
++    WTF_EXPORT_PRIVATE static void setCPUFrequencyDirectoryForTesting(const String&);
++#endif
++
++private:
++#if OS(ANDROID)
++    PerformanceHintSession(APerformanceHintSession*, Seconds targetWorkDuration);
++#elif OS(LINUX)
++    PerformanceHintSession(Thread&, Seconds targetWorkDuration);
++    void stopBoosting();
++#endif
++
++#if OS(LINUX)
++    Seconds m_targetWorkDuration;
++#endif
++#if OS(ANDROID)
++    APerformanceHintSession* m_session { nullptr };
++#elif OS(LINUX)
++    const Ref<Thread> m_thread;
++    // They differ while a lowering waits for its turn.
++    uint32_t m_wantedUtilizationMinimum { 0 };
++    uint32_t m_utilizationMinimumBoost { 0 };
++    MonotonicTime m_lastChange;
++    RunLoop::Timer m_staleTimer;
++#endif
++};
++
++} // namespace WTF
++
++using WTF::PerformanceHintSession;
+diff --git a/Source/WTF/wtf/PlatformGTK.cmake b/Source/WTF/wtf/PlatformGTK.cmake
+index c9a19701c1f6..ca7464f857a8 100644
+--- a/Source/WTF/wtf/PlatformGTK.cmake
++++ b/Source/WTF/wtf/PlatformGTK.cmake
+@@ -55,6 +55,7 @@ list(APPEND WTF_PUBLIC_HEADERS
+     linux/CurrentProcessMemoryStatus.h
+     linux/HighPriorityThreads.h
+     linux/ProcessMemoryFootprint.h
++    linux/SchedAttr.h
+ 
+     posix/SocketPOSIX.h
+ 
+diff --git a/Source/WTF/wtf/PlatformWPE.cmake b/Source/WTF/wtf/PlatformWPE.cmake
+index d1349f50dd39..acd3250737c4 100644
+--- a/Source/WTF/wtf/PlatformWPE.cmake
++++ b/Source/WTF/wtf/PlatformWPE.cmake
+@@ -78,6 +78,7 @@ list(APPEND WTF_PUBLIC_HEADERS
+     linux/CurrentProcessMemoryStatus.h
+     linux/HighPriorityThreads.h
+     linux/ProcessMemoryFootprint.h
++    linux/SchedAttr.h
+ 
+     posix/SocketPOSIX.h
+ 
+diff --git a/Source/WTF/wtf/Threading.h b/Source/WTF/wtf/Threading.h
+index c297504a0561..0df6a71086e8 100644
+--- a/Source/WTF/wtf/Threading.h
++++ b/Source/WTF/wtf/Threading.h
+@@ -203,6 +203,8 @@ public:
+     WTF_EXPORT_PRIVATE static ThreadIdentifier currentID();
+     ThreadIdentifier id() const { return m_id; }
+     WTF_EXPORT_PRIVATE static bool mayLowerNiceLevelToZero();
++    WTF_EXPORT_PRIVATE uint32_t utilizationMinimumFloor() const;
++    WTF_EXPORT_PRIVATE bool setUtilizationMinimumBoost(uint32_t);
+ #endif
+     WTF_EXPORT_PRIVATE bool signal(int signalNumber);
+ #endif
+@@ -317,7 +319,7 @@ public:
+ #endif
+ 
+ private:
+-    NODELETE void updateSchedulingAttributes(SchedulingState) const;
++    NODELETE void updateSchedulingAttributes(SchedulingState);
+     // updateSchedulingAttributes for the first time + initialization bookkeeping
+     NODELETE void initializeSchedulingAttributes();
+ 
+@@ -426,6 +428,8 @@ protected:
+ #elif USE(PTHREADS)
+ #if OS(LINUX)
+     ThreadIdentifier m_id { 0 };
++    SchedulingState m_schedulingState { SchedulingState::Full };
++    uint32_t m_utilizationMinimumBoost { 0 };
+ #endif
+     PlatformRegisters* m_platformRegisters { nullptr };
+     unsigned m_suspendCount { 0 };
+diff --git a/Source/WTF/wtf/linux/HighPriorityThreads.cpp b/Source/WTF/wtf/linux/HighPriorityThreads.cpp
+index d529d2f0d2c2..4b1e5dc17b59 100644
+--- a/Source/WTF/wtf/linux/HighPriorityThreads.cpp
++++ b/Source/WTF/wtf/linux/HighPriorityThreads.cpp
+@@ -100,7 +100,7 @@ void HighPriorityThreads::setEnabled(bool enabled)
+         applyState(thread, m_state);
+ }
+ 
+-void HighPriorityThreads::applyState(const Thread& thread, Thread::SchedulingState state)
++void HighPriorityThreads::applyState(Thread& thread, Thread::SchedulingState state)
+ {
+     thread.updateSchedulingAttributes(state);
+ 
+diff --git a/Source/WTF/wtf/linux/HighPriorityThreads.h b/Source/WTF/wtf/linux/HighPriorityThreads.h
+index 93eb4d6063ce..0e3d30d23531 100644
+--- a/Source/WTF/wtf/linux/HighPriorityThreads.h
++++ b/Source/WTF/wtf/linux/HighPriorityThreads.h
+@@ -45,7 +45,7 @@ public:
+ private:
+     HighPriorityThreads();
+ 
+-    void applyState(const WTF::Thread&, Thread::SchedulingState);
++    void applyState(WTF::Thread&, Thread::SchedulingState);
+ 
+ #if USE(GLIB)
+     void realTimeKitMakeThreadHighPriority(uint64_t processID, uint64_t threadID, int niceLevel);
+diff --git a/Source/WTF/wtf/linux/SchedAttr.h b/Source/WTF/wtf/linux/SchedAttr.h
+new file mode 100644
+index 000000000000..2e300ff18901
+--- /dev/null
++++ b/Source/WTF/wtf/linux/SchedAttr.h
+@@ -0,0 +1,75 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ * Copyright (C) 2026 Igalia S.L.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include <cstdint>
++#include <sched.h>
++#include <sys/syscall.h>
++
++// See the NOTES section of
++// https://man7.org/linux/man-pages/man2/sched_setattr.2.html
++#if defined(SYS_sched_setattr)
++#define HAVE_SCHED_SETATTR 1
++#endif
++
++#ifndef SCHED_FLAG_RESET_ON_FORK
++#define SCHED_FLAG_RESET_ON_FORK 0x01
++#endif
++#ifndef SCHED_FLAG_KEEP_POLICY
++#define SCHED_FLAG_KEEP_POLICY 0x08
++#endif
++#ifndef SCHED_FLAG_KEEP_PARAMS
++#define SCHED_FLAG_KEEP_PARAMS 0x10
++#endif
++#ifndef SCHED_FLAG_UTIL_CLAMP_MIN
++#define SCHED_FLAG_UTIL_CLAMP_MIN 0x20
++#endif
++#ifndef SCHED_RESET_ON_FORK
++#define SCHED_RESET_ON_FORK 0x40000000
++#endif
++
++namespace WTF {
++
++// SCHED_ATTR_SIZE_VER1
++struct SchedAttr {
++    uint32_t size;
++    uint32_t policy;
++    uint64_t flags;
++    int32_t nice;
++    uint32_t priority;
++    uint64_t runtime;
++    uint64_t deadline;
++    uint64_t period;
++    uint32_t utilMin;
++    uint32_t utilMax;
++};
++static_assert(sizeof(SchedAttr) == 56);
++
++// The kernel's utilization scale, on which 1024 means a fully utilized CPU.
++constexpr uint32_t utilizationScale = 1024;
++
++} // namespace WTF
+diff --git a/Source/WTF/wtf/posix/ThreadingPOSIX.cpp b/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
+index f6ccdc082ef1..92de6094f79d 100644
+--- a/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
++++ b/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
+@@ -55,22 +55,7 @@
+ #include <sys/resource.h>
+ #include <sys/syscall.h>
+ #include <wtf/linux/HighPriorityThreads.h>
+-
+-// See the NOTES section of
+-// https://man7.org/linux/man-pages/man2/sched_setattr.2.html
+-#if defined(SYS_sched_setattr)
+-#define HAVE_SCHED_SETATTR 1
+-#endif
+-
+-#ifndef SCHED_FLAG_RESET_ON_FORK
+-#define SCHED_FLAG_RESET_ON_FORK 0x01
+-#endif
+-#ifndef SCHED_FLAG_UTIL_CLAMP_MIN
+-#define SCHED_FLAG_UTIL_CLAMP_MIN 0x20
+-#endif
+-#ifndef SCHED_RESET_ON_FORK
+-#define SCHED_RESET_ON_FORK 0x40000000
+-#endif
++#include <wtf/linux/SchedAttr.h>
+ #endif
+ 
+ #if !OS(DARWIN) && OS(UNIX)
+@@ -297,33 +282,13 @@ NODELETE static int schedPolicy(Thread::SchedulingPolicy schedulingPolicy)
+ #endif
+ 
+ #if OS(LINUX)
+-#if HAVE(SCHED_SETATTR)
+-// SCHED_ATTR_SIZE_VER1
+-struct SchedAttr {
+-    uint32_t size;
+-    uint32_t policy;
+-    uint64_t flags;
+-    int32_t nice;
+-    uint32_t priority;
+-    uint64_t runtime;
+-    uint64_t deadline;
+-    uint64_t period;
+-    uint32_t utilMin;
+-    uint32_t utilMax;
+-};
+-static_assert(sizeof(SchedAttr) == 56);
+-#endif
+-
+ struct SchedulingAttributes {
+     int policy;
+     int niceLevel;
+-    // DVFS floor, see s_utilizationScale
++    // DVFS floor, see utilizationScale
+     uint32_t minUtil;
+ };
+ 
+-// The kernel's utilization scale, on which 1024 means a fully utilized CPU.
+-static constexpr uint32_t s_utilizationScale = 1024;
+-
+ static bool canSetNegativeNiceLevel()
+ {
+     errno = 0;
+@@ -355,9 +320,9 @@ static SchedulingAttributes schedulingAttributesForQOS(Thread::QOS qos)
+     switch (qos) {
+     case Thread::QOS::UserInteractive:
+     case Thread::QOS::UserInitiated:
+-        return { SCHED_OTHER, 0, s_utilizationScale };
++        return { SCHED_OTHER, 0, utilizationScale };
+     case Thread::QOS::Default:
+-        return { SCHED_OTHER, 0, s_utilizationScale * 20 / 100 };
++        return { SCHED_OTHER, 0, utilizationScale * 20 / 100 };
+     case Thread::QOS::Utility:
+         // Unprivileged threads cannot go back from nice 10 to 0.
+         return { SCHED_BATCH, Thread::mayLowerNiceLevelToZero() ? 10 : 0, 0 };
+@@ -427,16 +392,54 @@ bool Thread::establishHandle(NewThreadContext& context, StackAllocationSpecifica
+     return true;
+ }
+ 
+-void Thread::updateSchedulingAttributes(SchedulingState state) const
++#if OS(LINUX)
++static WordLock schedulingAttributesLock;
++#if HAVE(SCHED_SETATTR)
++static std::atomic<bool> utilizationClampSupported { true };
++#endif
++
++static SchedulingAttributes schedulingAttributesFor(Thread::QOS qos, Thread::SchedulingState state)
++{
++    return schedulingAttributesForQOS(state == Thread::SchedulingState::Demoted ? Thread::QOS::Default : qos);
++}
++
++uint32_t Thread::utilizationMinimumFloor() const
++{
++    Locker locker { schedulingAttributesLock };
++    return schedulingAttributesFor(m_qos, m_schedulingState).minUtil;
++}
++
++bool Thread::setUtilizationMinimumBoost(uint32_t boost)
++{
++#if HAVE(SCHED_SETATTR)
++    Locker locker { schedulingAttributesLock };
++    m_utilizationMinimumBoost = boost;
++    if (!utilizationClampSupported.load(std::memory_order_relaxed))
++        return false;
++
++    SchedAttr schedAttr { };
++    schedAttr.size = sizeof(schedAttr);
++    schedAttr.flags = SCHED_FLAG_KEEP_POLICY | SCHED_FLAG_KEEP_PARAMS | SCHED_FLAG_UTIL_CLAMP_MIN;
++    schedAttr.utilMin = std::max(schedulingAttributesFor(m_qos, m_schedulingState).minUtil, boost);
++    return !syscall(SYS_sched_setattr, m_id, &schedAttr, 0);
++#else
++    UNUSED_PARAM(boost);
++    return false;
++#endif
++}
++#endif
++
++void Thread::updateSchedulingAttributes(SchedulingState state)
+ {
+ #if OS(LINUX)
+     ASSERT(m_schedulingPolicy == SchedulingPolicy::Other);
+ 
+-    const auto attributes = schedulingAttributesForQOS(state == SchedulingState::Demoted ? QOS::Default : m_qos);
++    Locker locker { schedulingAttributesLock };
++    m_schedulingState = state;
++    auto attributes = schedulingAttributesFor(m_qos, state);
++    attributes.minUtil = std::max(attributes.minUtil, m_utilizationMinimumBoost);
+ 
+ #if HAVE(SCHED_SETATTR)
+-    static std::atomic<bool> utilizationClampSupported { true };
+-
+     SchedAttr schedAttr { };
+     schedAttr.size = sizeof(schedAttr);
+     schedAttr.policy = attributes.policy;
+diff --git a/Source/WTF/wtf/win/ThreadingWin.cpp b/Source/WTF/wtf/win/ThreadingWin.cpp
+index 42a08f454800..a691379a8b54 100644
+--- a/Source/WTF/wtf/win/ThreadingWin.cpp
++++ b/Source/WTF/wtf/win/ThreadingWin.cpp
+@@ -157,7 +157,7 @@ void Thread::initializePlatformThreading()
+ {
+ }
+ 
+-void Thread::updateSchedulingAttributes(SchedulingState) const
++void Thread::updateSchedulingAttributes(SchedulingState)
+ {
+ }
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp
+index 47bcf318ea51..20e9427f0f15 100644
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp
+@@ -170,6 +170,14 @@ void DrawingAreaCoordinatedGraphics::backgroundColorDidChange()
+     m_renderer->backgroundColorDidChange();
+ }
+ 
++void DrawingAreaCoordinatedGraphics::renderingUpdateFramesPerSecondChanged()
++{
++    if (!m_renderer)
++        return;
++
++    m_renderer->renderingUpdateFramesPerSecondChanged();
++}
++
+ void DrawingAreaCoordinatedGraphics::releaseMemory(WTF::Critical critical)
+ {
+     if (m_renderer)
+diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.h b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.h
+index 144a52b0535b..c400fae6947f 100644
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.h
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.h
+@@ -72,6 +72,7 @@ private:
+ 
+     bool enterAcceleratedCompositingModeIfNeeded() override;
+     void backgroundColorDidChange() override;
++    void renderingUpdateFramesPerSecondChanged() override;
+ 
+     void releaseMemory(WTF::Critical) override;
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/FrameRenderer.h b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/FrameRenderer.h
+index 00c4231598a4..4b546028a226 100644
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/FrameRenderer.h
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/FrameRenderer.h
+@@ -57,6 +57,7 @@ public:
+     virtual void resume();
+     virtual void sizeDidChange() = 0;
+     virtual void backgroundColorDidChange() { }
++    virtual void renderingUpdateFramesPerSecondChanged() { }
+     virtual bool ensureDrawing() = 0;
+     virtual void fillGLInformation(RenderProcessInfo&&, CompletionHandler<void(RenderProcessInfo&&)>&&) = 0;
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.cpp
+index 77de7817b028..65179f07b0dc 100644
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.cpp
+@@ -337,6 +337,11 @@ void LayerTreeHost::backgroundColorDidChange()
+     m_compositor->backgroundColorDidChange();
+ }
+ 
++void LayerTreeHost::renderingUpdateFramesPerSecondChanged()
++{
++    m_compositor->frameRatesDidChange(*protect(m_webPage)->corePage());
++}
++
+ void LayerTreeHost::attachLayer(CoordinatedPlatformLayer& layer)
+ {
+     layer.setDamagePropagationEnabled(!!m_damageInGlobalCoordinateSpace);
+diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.h b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.h
+index dcbc79c5a984..aa8c332c731b 100644
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.h
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.h
+@@ -119,6 +119,7 @@ private:
+     void resume() override;
+     void sizeDidChange() override;
+     void backgroundColorDidChange() override;
++    void renderingUpdateFramesPerSecondChanged() override;
+     void releaseMemory(WTF::Critical) override;
+     bool ensureDrawing() override;
+     void fillGLInformation(RenderProcessInfo&&, CompletionHandler<void(RenderProcessInfo&&)>&&) override;
+diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+index e644955e8987..3b51f5688c51 100644
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+@@ -48,6 +48,7 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+ #include <skia/core/SkFontMgr.h>
+ #include <skia/core/SkPaint.h>
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
++#include <wtf/PerformanceHintSession.h>
+ #include <wtf/SetForScope.h>
+ #include <wtf/SystemTracing.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -69,6 +70,22 @@ using namespace WebCore;
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(ThreadedCompositor);
+ 
++// Compositor-driven content (scrolling, animations, video) asks for frames at the display's pace while it lasts.
++static constexpr Seconds s_compositorDrivenFramesTimeout = 100_ms;
++
++ThreadedCompositor::FrameIntervals ThreadedCompositor::frameIntervalsForPage(const Page& page)
++{
++    auto displayRefreshInterval = 1_s / FullSpeedFramesPerSecond;
++    if (auto displayNominalFramesPerSecond = page.displayNominalFramesPerSecond(); displayNominalFramesPerSecond && *displayNominalFramesPerSecond)
++        displayRefreshInterval = 1_s / *displayNominalFramesPerSecond;
++
++    auto renderingUpdateInterval = page.preferredRenderingUpdateInterval();
++    if (auto renderingUpdateFramesPerSecond = page.preferredRenderingUpdateFramesPerSecond(); renderingUpdateFramesPerSecond && *renderingUpdateFramesPerSecond)
++        renderingUpdateInterval = 1_s / *renderingUpdateFramesPerSecond;
++
++    return { displayRefreshInterval, std::max(renderingUpdateInterval, displayRefreshInterval) };
++}
++
+ Ref<ThreadedCompositor> ThreadedCompositor::create(WebPage& webPage, LayerTreeHost& layerTreeHost, CoordinatedSceneState& sceneState)
+ {
+     return adoptRef(*new ThreadedCompositor(webPage, layerTreeHost, sceneState));
+@@ -81,6 +98,7 @@ ThreadedCompositor::ThreadedCompositor(WebPage& webPage, LayerTreeHost& layerTre
+     , m_sceneState(&sceneState)
+     , m_viewportSize(webPage.size().scaled(webPage.deviceScaleFactor()))
+     , m_deviceScaleFactor(webPage.deviceScaleFactor())
++    , m_frameIntervals(frameIntervalsForPage(*protect(webPage.corePage())))
+     , m_renderTimer(m_workQueue->runLoop(), "ThreadedCompositor::RenderTimer"_s, this, &ThreadedCompositor::renderLayerTree)
+ {
+     ASSERT(RunLoop::isMain());
+@@ -98,7 +116,7 @@ ThreadedCompositor::ThreadedCompositor(WebPage& webPage, LayerTreeHost& layerTre
+ 
+     m_surface->didCreateCompositingRunLoop(m_workQueue->runLoop());
+ 
+-    m_workQueue->dispatchSync([this] {
++    m_workQueue->dispatchSync([this, frameIntervals = m_frameIntervals] {
+         // Make sure rendering update is the highest priority task in worker loop.
+         m_renderTimer.setPriority(RunLoopSourcePriority::RunLoopTimer - 1);
+ 
+@@ -119,6 +137,11 @@ ThreadedCompositor::ThreadedCompositor(WebPage& webPage, LayerTreeHost& layerTre
+ 
+         PlatformDisplay::sharedDisplay().setSkiaGLContextForCurrentThread(WTF::move(context));
+         m_threadSafeGrContext = PlatformDisplay::sharedDisplay().skiaGrContext()->threadSafeProxy();
++
++        m_performanceHint.displayRefreshInterval = frameIntervals.displayRefresh;
++        m_performanceHint.renderingUpdateInterval = frameIntervals.renderingUpdate;
++        m_performanceHint.targetWorkDuration = frameIntervals.displayRefresh;
++        m_performanceHint.session = PerformanceHintSession::create(Thread::currentSingleton(), m_performanceHint.targetWorkDuration);
+     });
+ }
+ 
+@@ -143,6 +166,8 @@ void ThreadedCompositor::invalidate()
+ 
+     m_didCompositeRunLoopObserver->invalidate();
+     m_workQueue->dispatchSync([this] {
++        m_performanceHint.session = nullptr;
++
+         // Update the scene at this point ensures the layers state are correctly propagated.
+         m_sceneState->flushCompositingState(CompositionReason::RenderingUpdate, m_sceneState->takeRenderingUpdate());
+ 
+@@ -161,6 +186,7 @@ void ThreadedCompositor::startRenderTimer()
+     assertIsHeld(m_state.lock);
+     ASSERT(!m_state.isRenderTimerActive);
+     m_state.isRenderTimerActive = true;
++    m_state.renderTimerActivationTime = MonotonicTime::now();
+     updateRenderTimer();
+ }
+ 
+@@ -269,7 +295,8 @@ void ThreadedCompositor::preRenderedTilesDidChange()
+         }
+ 
+         // Keep processing pending tile updates for at most 2ms while no other composition is requested.
+-        auto deadline = MonotonicTime::now() + 2_ms;
++        auto start = MonotonicTime::now();
++        auto deadline = start + 2_ms;
+         Function<bool()> shouldStopProcessingTiles = [&] -> bool {
+             if (MonotonicTime::now() >= deadline)
+                 return true;
+@@ -280,6 +307,11 @@ void ThreadedCompositor::preRenderedTilesDidChange()
+ 
+         auto changedPreRenderedTiles = m_sceneState->processLayersWithPreRenderedTiles(shouldStopProcessingTiles);
+         PlatformDisplay::sharedDisplay().skiaGrContext()->submit(GrSyncCpu::kNo);
++        {
++            Locker locker { m_state.lock };
++            if (m_state.isRenderTimerActive)
++                m_performanceHint.heldBackByPreRenderedTiles = MonotonicTime::now() - std::max(m_state.renderTimerActivationTime, start);
++        }
+         if (changedPreRenderedTiles == CoordinatedSceneState::ChangedPreRenderedTiles::Yes)
+             preRenderedTilesDidChange();
+     });
+@@ -432,6 +464,8 @@ void ThreadedCompositor::renderLayerTree()
+ #if PLATFORM(GTK) || PLATFORM(WPE)
+     TraceScope traceScope(RenderLayerTreeStart, RenderLayerTreeEnd);
+ #endif
++    auto frameStart = MonotonicTime::now();
++    auto heldBackByPreRenderedTiles = std::exchange(m_performanceHint.heldBackByPreRenderedTiles, 0_s);
+ 
+     if (m_suspendedCount > 0)
+         return;
+@@ -518,10 +552,13 @@ void ThreadedCompositor::renderLayerTree()
+ 
+     WTFEmitSignpost(this, DidRenderFrame, "reasons: %s", makeUTF8CString(reasonsToString(reasons)));
+ 
++    auto frameEnd = MonotonicTime::now();
++
+     PlatformDisplay::sharedDisplay().skiaGLContext()->swapBuffers();
+ 
+     m_surface->didRenderFrame(targetContents);
+     m_surface->sendFrame();
++    reportFrameWork(frameStart, frameEnd, heldBackByPreRenderedTiles, reasons);
+ 
+     RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }] {
+         if (m_layerTreeHost)
+@@ -529,6 +566,38 @@ void ThreadedCompositor::renderLayerTree()
+     });
+ }
+ 
++void ThreadedCompositor::reportFrameWork(MonotonicTime start, MonotonicTime end, Seconds heldBackByPreRenderedTiles, OptionSet<CompositionReason> reasons)
++{
++    ASSERT(m_workQueue->runLoop().isCurrent());
++    if (!m_performanceHint.session)
++        return;
++
++    if (!(reasons - CompositionReason::RenderingUpdate).isEmpty())
++        m_performanceHint.lastCompositorDrivenFrame = start;
++    bool isCompositorDriven = start - m_performanceHint.lastCompositorDrivenFrame < s_compositorDrivenFramesTimeout;
++    auto targetWorkDuration = isCompositorDriven ? m_performanceHint.displayRefreshInterval : m_performanceHint.renderingUpdateInterval;
++    if (targetWorkDuration != m_performanceHint.targetWorkDuration) {
++        m_performanceHint.targetWorkDuration = targetWorkDuration;
++        m_performanceHint.session->updateTargetWorkDuration(targetWorkDuration);
++    }
++
++    m_performanceHint.session->reportActualWorkDuration(heldBackByPreRenderedTiles + (end - start));
++}
++
++void ThreadedCompositor::frameRatesDidChange(const Page& page)
++{
++    ASSERT(RunLoop::isMain());
++    auto frameIntervals = frameIntervalsForPage(page);
++    if (frameIntervals == m_frameIntervals)
++        return;
++
++    m_frameIntervals = frameIntervals;
++    m_workQueue->dispatch([this, protectedThis = Ref { *this }, frameIntervals] {
++        m_performanceHint.displayRefreshInterval = frameIntervals.displayRefresh;
++        m_performanceHint.renderingUpdateInterval = frameIntervals.renderingUpdate;
++    });
++}
++
+ void ThreadedCompositor::requestCompositionForRenderingUpdate(uint64_t renderingUpdateID, Function<void()>&& didCompositeFunction)
+ {
+     ASSERT(RunLoop::isMain());
+diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h
+index b2890748d0cf..a64ee5dee00e 100644
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h
+@@ -52,11 +52,13 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+ class SkCanvas;
+ 
+ namespace WebCore {
++class Page;
+ class TransformationMatrix;
+ }
+ 
+ namespace WTF {
+ enum class Critical : bool;
++class PerformanceHintSession;
+ }
+ 
+ namespace WebKit {
+@@ -78,6 +80,7 @@ public:
+     int maxTextureSize() const { return m_maxTextureSize; }
+ 
+     void backgroundColorDidChange();
++    void frameRatesDidChange(const WebCore::Page&);
+ #if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
+     void preferredBufferFormatsDidChange();
+ #endif
+@@ -135,6 +138,15 @@ private:
+     WebCore::IntRect takeFPSCounterDamage();
+     void recordFrameDamage(WebCore::Damage&&);
+     bool damageUsedForCompositing() const;
++    struct FrameIntervals {
++        Seconds displayRefresh;
++        Seconds renderingUpdate;
++
++        friend bool operator==(const FrameIntervals&, const FrameIntervals&) = default;
++    };
++    static FrameIntervals frameIntervalsForPage(const WebCore::Page&);
++
++    void reportFrameWork(MonotonicTime start, MonotonicTime end, Seconds heldBackByPreRenderedTiles, OptionSet<WebCore::CompositionReason>);
+ 
+     const Ref<WorkQueue> m_workQueue;
+     CheckedPtr<LayerTreeHost> m_layerTreeHost;
+@@ -146,6 +158,7 @@ private:
+     std::atomic<unsigned> m_suspendedCount { 0 };
+     WebCore::IntSize m_viewportSize;
+     float m_deviceScaleFactor { 1 };
++    FrameIntervals m_frameIntervals;
+ 
+     enum class State {
+         Idle,
+@@ -160,6 +173,7 @@ private:
+         mutable Lock lock;
+         State state WTF_GUARDED_BY_LOCK(lock) { State::Idle };
+         bool isRenderTimerActive WTF_GUARDED_BY_LOCK(lock) { false };
++        MonotonicTime renderTimerActivationTime WTF_GUARDED_BY_LOCK(lock);
+         bool isWaitingForTiles WTF_GUARDED_BY_LOCK(lock) { false };
+         OptionSet<WebCore::CompositionReason> reasons WTF_GUARDED_BY_LOCK(lock);
+         std::optional<uint64_t> renderingUpdateID WTF_GUARDED_BY_LOCK(lock);
+@@ -195,6 +209,16 @@ private:
+     } m_damage;
+ 
+     const std::unique_ptr<WebCore::RunLoopObserver> m_didCompositeRunLoopObserver;
++
++    // Only used in the compositor thread.
++    struct {
++        std::unique_ptr<WTF::PerformanceHintSession> session;
++        Seconds displayRefreshInterval;
++        Seconds renderingUpdateInterval;
++        Seconds targetWorkDuration;
++        MonotonicTime lastCompositorDrivenFrame;
++        Seconds heldBackByPreRenderedTiles;
++    } m_performanceHint;
+ };
+ 
+ } // namespace WebKit
+diff --git a/Tools/TestWebKitAPI/Tests/WTF/Threading.cpp b/Tools/TestWebKitAPI/Tests/WTF/Threading.cpp
+index 9fc22af3986e..94a53e316fae 100644
+--- a/Tools/TestWebKitAPI/Tests/WTF/Threading.cpp
++++ b/Tools/TestWebKitAPI/Tests/WTF/Threading.cpp
+@@ -25,8 +25,9 @@
+  */
+ 
+ #include "config.h"
+-
+ #include <wtf/Threading.h>
++
++#include "Helpers/Utilities.h"
+ #include <wtf/Vector.h>
+ #include <wtf/threads/BinarySemaphore.h>
+ 
+@@ -35,7 +36,11 @@
+ #include <sys/resource.h>
+ #include <sys/syscall.h>
+ #include <unistd.h>
++#include <wtf/FileSystem.h>
++#include <wtf/PerformanceHintSession.h>
+ #include <wtf/linux/HighPriorityThreads.h>
++#include <wtf/text/MakeString.h>
++#include <wtf/text/UTF8CStringView.h>
+ #endif
+ 
+ namespace TestWebKitAPI {
+@@ -189,6 +194,55 @@ static bool kernelSupportsUtilizationClamp()
+     return !access("/proc/sys/kernel/sched_util_clamp_min", R_OK);
+ }
+ 
++#if !OS(ANDROID)
++static bool performanceHintsDisabled()
++{
++    auto disabled = UTF8CStringView::unsafeFromUTF8(getenv("WEBKIT_DISABLE_PERFORMANCE_HINTS"));
++    return !disabled.isNull() && disabled != "0"_s;
++}
++
++class FakeCPUFrequencyPolicies {
++public:
++    FakeCPUFrequencyPolicies(std::initializer_list<ASCIILiteral> governors)
++        : m_directory(createDirectory())
++    {
++        for (auto governor : governors)
++            FileSystem::overwriteEntireFile(addPolicy(), byteCast<uint8_t>(makeString(governor, '\n').span8()));
++        PerformanceHintSession::setCPUFrequencyDirectoryForTesting(m_directory);
++    }
++
++    ~FakeCPUFrequencyPolicies()
++    {
++        PerformanceHintSession::setCPUFrequencyDirectoryForTesting({ });
++        FileSystem::deleteNonEmptyDirectory(m_directory);
++    }
++
++    void addPolicyReadingFrom(const String& path)
++    {
++        FileSystem::createSymbolicLink(path, addPolicy());
++    }
++
++private:
++    // Returns the path of the new policy's governor file.
++    String addPolicy()
++    {
++        auto policy = FileSystem::pathByAppendingComponent(m_directory, makeString("policy"_s, m_policyCount++));
++        FileSystem::makeAllDirectories(policy);
++        return FileSystem::pathByAppendingComponent(policy, "scaling_governor"_s);
++    }
++
++    static String createDirectory()
++    {
++        std::array<char, 32> path { "/tmp/TestWTF-cpufreq-XXXXXX" };
++        RELEASE_ASSERT(mkdtemp(path.data()));
++        return String::fromLatin1(path.data());
++    }
++
++    String m_directory;
++    unsigned m_policyCount { 0 };
++};
++#endif
++
+ } // namespace
+ 
+ TEST(WTF_Thread, SchedulingAttributesFollowQOS)
+@@ -289,6 +343,202 @@ TEST(WTF_Thread, HighPriorityThreadsRestoresClampWhenReenabled)
+     EXPECT_EQ(1024u * 20 / 100, demoted->minUtil);
+     EXPECT_EQ(1024u, restored->minUtil);
+ }
++
++#if !OS(ANDROID)
++TEST(WTF_Thread, PerformanceHintSessionNeedsSchedutil)
++{
++    if (!kernelSupportsUtilizationClamp() || performanceHintsDisabled())
++        return;
++
++    BinarySemaphore running;
++    BinarySemaphore mayExit;
++    Ref thread = Thread::create("HintProbe"_s, [&] {
++        running.signal();
++        mayExit.wait();
++    }, ThreadType::Unknown, Thread::QOS::Default);
++    running.wait();
++
++    {
++        FakeCPUFrequencyPolicies policies { "ondemand"_s };
++        EXPECT_EQ(nullptr, PerformanceHintSession::create(thread.get(), 10_ms));
++    }
++    {
++        FakeCPUFrequencyPolicies policies { "powersave"_s, "performance"_s };
++        EXPECT_EQ(nullptr, PerformanceHintSession::create(thread.get(), 10_ms));
++    }
++    {
++        FakeCPUFrequencyPolicies policies { "performance"_s, "schedutil"_s };
++        EXPECT_NE(nullptr, PerformanceHintSession::create(thread.get(), 10_ms));
++    }
++
++    mayExit.signal();
++    thread->waitForCompletion();
++}
++
++TEST(WTF_Thread, PerformanceHintSessionReadsGovernorWhoseSizeIsUnknown)
++{
++    if (!kernelSupportsUtilizationClamp() || performanceHintsDisabled())
++        return;
++
++    // Like sysfs files, procfs files do not report the length of their contents, and a thread's name can read like a governor.
++    BinarySemaphore running;
++    BinarySemaphore mayExit;
++    Ref thread = Thread::create("schedutil"_s, [&] {
++        running.signal();
++        mayExit.wait();
++    });
++    running.wait();
++
++    {
++        FakeCPUFrequencyPolicies policies { };
++        policies.addPolicyReadingFrom(makeString("/proc/self/task/"_s, thread->id(), "/comm"_s));
++        EXPECT_NE(nullptr, PerformanceHintSession::create(thread.get(), 10_ms));
++    }
++
++    mayExit.signal();
++    thread->waitForCompletion();
++}
++
++TEST(WTF_Thread, PerformanceHintSessionClampsWhileWorkOverruns)
++{
++    if (!kernelSupportsUtilizationClamp() || performanceHintsDisabled())
++        return;
++
++    FakeCPUFrequencyPolicies policies { "schedutil"_s };
++
++    BinarySemaphore running;
++    BinarySemaphore mayExit;
++    Ref thread = Thread::create("HintProbe"_s, [&] {
++        running.signal();
++        mayExit.wait();
++    }, ThreadType::Unknown, Thread::QOS::Default);
++    running.wait();
++
++    auto threadID = thread->id();
++    auto before = observeSchedulingAttributes(threadID);
++    std::optional<ObservedAttributes> overrunning;
++    std::optional<ObservedAttributes> deferred;
++    std::optional<ObservedAttributes> overrunningWhileLowering;
++    std::optional<ObservedAttributes> fitting;
++    std::optional<ObservedAttributes> capped;
++    bool reportedWithinLoweringInterval = false;
++    {
++        auto session = PerformanceHintSession::create(thread.get(), 10_ms);
++        ASSERT_NE(nullptr, session);
++
++        auto raisedAt = MonotonicTime::now();
++        session->reportActualWorkDuration(20_ms);
++        overrunning = observeSchedulingAttributes(threadID);
++
++        for (unsigned i = 0; i < 100; ++i)
++            session->reportActualWorkDuration(1_ms);
++        deferred = observeSchedulingAttributes(threadID);
++        session->reportActualWorkDuration(12_ms);
++        overrunningWhileLowering = observeSchedulingAttributes(threadID);
++        reportedWithinLoweringInterval = MonotonicTime::now() - raisedAt < 100_ms;
++        for (unsigned i = 0; i < 100; ++i)
++            session->reportActualWorkDuration(1_ms);
++        sleep(100_ms);
++        session->reportActualWorkDuration(1_ms);
++        fitting = observeSchedulingAttributes(threadID);
++
++        session->reportActualWorkDuration(1_s);
++        capped = observeSchedulingAttributes(threadID);
++    }
++    auto ended = observeSchedulingAttributes(threadID);
++
++    mayExit.signal();
++    thread->waitForCompletion();
++
++    ASSERT_TRUE(before && overrunning && deferred && overrunningWhileLowering && fitting && capped && ended);
++    EXPECT_EQ(1024u * 20 / 100, before->minUtil);
++    EXPECT_EQ(2 * before->minUtil, overrunning->minUtil);
++    EXPECT_EQ(before->policy, overrunning->policy);
++    EXPECT_EQ(before->niceLevel, overrunning->niceLevel);
++    if (reportedWithinLoweringInterval) {
++        EXPECT_EQ(overrunning->minUtil, deferred->minUtil);
++        EXPECT_GT(overrunningWhileLowering->minUtil, overrunning->minUtil);
++    }
++    EXPECT_EQ(before->minUtil, fitting->minUtil);
++    EXPECT_EQ(1024u, capped->minUtil);
++    EXPECT_EQ(before->minUtil, ended->minUtil);
++}
++
++TEST(WTF_Thread, PerformanceHintSessionClampFallsWhenReportsStop)
++{
++    if (!kernelSupportsUtilizationClamp() || performanceHintsDisabled())
++        return;
++
++    FakeCPUFrequencyPolicies policies { "schedutil"_s };
++
++    BinarySemaphore running;
++    BinarySemaphore mayExit;
++    Ref thread = Thread::create("HintProbe"_s, [&] {
++        running.signal();
++        mayExit.wait();
++    }, ThreadType::Unknown, Thread::QOS::Default);
++    running.wait();
++
++    std::optional<ObservedAttributes> overrunning;
++    std::optional<ObservedAttributes> stale;
++    {
++        auto session = PerformanceHintSession::create(thread.get(), 10_ms);
++        ASSERT_NE(nullptr, session);
++        session->reportActualWorkDuration(20_ms);
++        overrunning = observeSchedulingAttributes(thread->id());
++        Util::runFor(300_ms);
++        stale = observeSchedulingAttributes(thread->id());
++    }
++
++    mayExit.signal();
++    thread->waitForCompletion();
++
++    ASSERT_TRUE(overrunning && stale);
++    EXPECT_EQ(2 * (1024u * 20 / 100), overrunning->minUtil);
++    EXPECT_EQ(1024u * 20 / 100, stale->minUtil);
++}
++
++TEST(WTF_Thread, PerformanceHintSessionBoostSurvivesQOSChange)
++{
++    if (!kernelSupportsUtilizationClamp() || performanceHintsDisabled())
++        return;
++
++    FakeCPUFrequencyPolicies policies { "schedutil"_s };
++
++    BinarySemaphore running;
++    BinarySemaphore mayChangeQOS;
++    BinarySemaphore changedQOS;
++    BinarySemaphore mayExit;
++    Ref thread = Thread::create("HintProbe"_s, [&] {
++        running.signal();
++        mayChangeQOS.wait();
++        Thread::setCurrentHelperThreadQOS(Thread::QOS::Utility);
++        changedQOS.signal();
++        mayExit.wait();
++    }, ThreadType::Unknown, Thread::QOS::Default);
++    running.wait();
++
++    std::optional<ObservedAttributes> boostedAsUtility;
++    {
++        auto session = PerformanceHintSession::create(thread.get(), 10_ms);
++        ASSERT_NE(nullptr, session);
++        session->reportActualWorkDuration(20_ms);
++        mayChangeQOS.signal();
++        changedQOS.wait();
++        boostedAsUtility = observeSchedulingAttributes(thread->id());
++    }
++    auto ended = observeSchedulingAttributes(thread->id());
++
++    mayExit.signal();
++    thread->waitForCompletion();
++
++    ASSERT_TRUE(boostedAsUtility && ended);
++    EXPECT_EQ(SCHED_BATCH, boostedAsUtility->policy);
++    EXPECT_EQ(2 * (1024u * 20 / 100), boostedAsUtility->minUtil);
++    EXPECT_EQ(SCHED_BATCH, ended->policy);
++    EXPECT_EQ(0u, ended->minUtil);
++}
++#endif // !OS(ANDROID)
+ #endif // OS(LINUX)
+ 
+ } // namespace TestWebKitAPI
+-- 
+2.53.0
+
