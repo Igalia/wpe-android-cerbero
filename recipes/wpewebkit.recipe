@@ -92,6 +92,7 @@ class Recipe(recipe.Recipe):
         'wpewebkit/0009-GStreamer-Run-Web-Audio-at-the-rate-of-the-default-a.patch',
         'wpewebkit/0010-GLib-Add-API-to-run-scripts-without-a-user-gesture.patch',
         'wpewebkit/0011-GTK-WPE-Forget-the-focused-element-of-a-page-when-it.patch',
+        'wpewebkit/0012-GTK-WPE-Tell-the-system-how-long-compositor-frames-t.patch',
     ]
 
     files_libs = [
