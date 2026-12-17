@@ -54,6 +54,8 @@ and the same two for `wpewebkit-deps`.
 
 CI builds every pull request.
 To upload the packages to `https://wpewebkit.org/android/bootstrap/<version>/`, run the Build and Deploy workflow by hand on the merged branch, with `upload_packages` set to `yes`.
+With `dry-run`, it logs in to wpewebkit.org but uploads nothing.
+The run fails if the upload does.
 
 To bump WebKit:
 
