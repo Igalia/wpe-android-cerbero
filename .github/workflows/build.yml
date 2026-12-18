@@ -29,7 +29,9 @@ jobs:
   build:
     runs-on: [self-hosted, wpe-android-cerbero]
     timeout-minutes: 360
+    # Each architecture runs to its end, so that a failure in the other does not stop an upload halfway.
     strategy:
+      fail-fast: false
       matrix:
         target: [arm64, x86_64]
     steps:
