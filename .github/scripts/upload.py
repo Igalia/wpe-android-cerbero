@@ -129,7 +129,8 @@ async def upload_tarball(sftp, path: Path, progress: bool):
 
     remotedir = f"wpewebkit/android/bootstrap/{spec.version}"
     print("Remote location:", remotedir)
-    if not await sftp.isdir(remotedir):
+    remotedir_exists = await sftp.isdir(remotedir)
+    if not remotedir_exists:
         if dry_run:
             log.info("dry-run: Skipped target directory creation")
         else:
@@ -140,8 +141,11 @@ async def upload_tarball(sftp, path: Path, progress: bool):
     else:
         spec.date = datestrnow()
         spec.revision = "A"
-        remotespecs = await get_remote_pkgspecs(sftp, remotedir,
-                                                lambda x: x.date == spec.date)
+        # A folder that was not there holds no revision yet, and a dry run does not create it.
+        remotespecs = []
+        if remotedir_exists:
+            remotespecs = await get_remote_pkgspecs(sftp, remotedir,
+                                                    lambda x: x.date == spec.date)
         if spec in remotespecs:
             # Find the latest revision, increment by one.
             remotespecs.sort(key=lambda x: x.revision if x.revision else "")
