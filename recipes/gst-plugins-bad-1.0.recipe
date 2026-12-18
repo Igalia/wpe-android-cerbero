@@ -13,6 +13,9 @@ class Recipe(custom.GStreamer):
     patches = [
         'gst-plugins-bad-1.0/0001-aaudio-Add-a-sink-for-Android-s-AAudio.patch',
         'gst-plugins-bad-1.0/0002-aaudio-List-Android-s-default-output-as-a-device.patch',
+        'gst-plugins-bad-1.0/0003-aaudio-Move-the-caps-and-the-performance-mode-out-of.patch',
+        'gst-plugins-bad-1.0/0004-aaudio-Add-a-source-for-Android-s-microphone.patch',
+        'gst-plugins-bad-1.0/0005-aaudio-List-the-microphone-as-a-device.patch',
     ]
     # Explicitly enable plugins that we provide dependencies for to ensure that
     # we error out if they weren't found.
