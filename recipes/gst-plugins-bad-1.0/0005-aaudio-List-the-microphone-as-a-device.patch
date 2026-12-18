@@ -1,0 +1,153 @@
+From f86b8e39c7df17e56bc50529be9fa178bbe802e8 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Juan=20Jos=C3=A9=20S=C3=A1nchez=20Penas?=
+ <jjsanchez@igalia.com>
+Date: Thu, 17 Dec 2026 15:17:32 +0100
+Subject: [PATCH 5/5] aaudio: List the microphone as a device
+
+Before this change, applications that find microphones with a device
+monitor, such as WebKit for getUserMedia(), found none on Android.
+
+With this change, the device provider also lists the input that a
+stream naming no device records from, as "Microphone", and makes
+aaudiosrc for it. Its class becomes Sink/Source/Audio, so that monitors
+that ask for audio sources start it. It lists the input without opening
+it, since opening needs Android's RECORD_AUDIO permission, which
+applications ask for once they know that a microphone is wanted. So the
+input comes with the caps that aaudiosrc records, and is listed also on
+devices without one, where opening the source fails instead.
+---
+ sys/aaudio/gstaaudiodeviceprovider.c | 76 ++++++++++++++++++++--------
+ 1 file changed, 54 insertions(+), 22 deletions(-)
+
+diff --git a/sys/aaudio/gstaaudiodeviceprovider.c b/sys/aaudio/gstaaudiodeviceprovider.c
+index 025940a..698e523 100644
+--- a/sys/aaudio/gstaaudiodeviceprovider.c
++++ b/sys/aaudio/gstaaudiodeviceprovider.c
+@@ -22,12 +22,22 @@
+  * SECTION:element-aaudiodeviceprovider
+  * @title: aaudiodeviceprovider
+  *
+- * Lists the default audio output of Android, with the rate and the channels
+- * it plays without converting, so that applications can produce audio at
+- * that rate. AAudio does not list devices or give their names, so the
+- * provider lists only the output that a stream gets when it names none. Nor
+- * does AAudio tell when that output changes: the provider gives the output
+- * as it was when a monitor started it.
++ * Lists the default audio output and input of Android. AAudio does not list
++ * devices or give their names, so the provider lists only the output and the
++ * input that a stream gets when it names none, which follow Android's
++ * routing, as when a headset is plugged in.
++ *
++ * The output comes with the rate and the channels it plays without
++ * converting, so that applications can produce audio at that rate. AAudio
++ * does not tell when that output changes: the provider gives it as it was
++ * when a monitor started it.
++ *
++ * The input, "Microphone", is listed without opening it, since opening it
++ * needs Android's RECORD_AUDIO permission, which applications ask for once
++ * they know that a microphone is wanted. It comes with what aaudiosrc
++ * records, which learns the rate and the channels when it starts. So it is
++ * listed also on devices without an input, such as TV boxes, where opening
++ * the source fails instead.
+  *
+  * Since: 1.30
+  */
+@@ -54,7 +64,8 @@ G_DEFINE_TYPE (GstAAudioDevice, gst_aaudio_device, GST_TYPE_DEVICE);
+ static GstElement *
+ gst_aaudio_device_create_element (GstDevice * device, const gchar * name)
+ {
+-  return gst_element_factory_make ("aaudiosink", name);
++  return gst_element_factory_make (gst_device_has_classes (device, "Source") ?
++      "aaudiosrc" : "aaudiosink", name);
+ }
+ 
+ static void
+@@ -80,6 +91,26 @@ G_DEFINE_TYPE (GstAAudioDeviceProvider, gst_aaudio_device_provider,
+ GST_DEVICE_PROVIDER_REGISTER_DEFINE (aaudiodeviceprovider,
+     "aaudiodeviceprovider", GST_RANK_PRIMARY, GST_TYPE_AAUDIO_DEVICE_PROVIDER);
+ 
++/* Takes the caps. */
++static GstDevice *
++gst_aaudio_device_new (const gchar * display_name, const gchar * device_class,
++    GstCaps * caps)
++{
++  GstStructure *properties;
++  GstDevice *device;
++
++  properties = gst_structure_new ("aaudio-proplist",
++      "device.api", G_TYPE_STRING, "aaudio",
++      "is-default", G_TYPE_BOOLEAN, TRUE, NULL);
++  device = g_object_new (GST_TYPE_AAUDIO_DEVICE, "display-name",
++      display_name, "caps", caps, "device-class", device_class,
++      "properties", properties, NULL);
++  gst_structure_free (properties);
++  gst_caps_unref (caps);
++
++  return device;
++}
++
+ /* The stream that probes the output never starts. */
+ static aaudio_data_callback_result_t
+ gst_aaudio_device_provider_on_data (AAudioStream * stream, void *user_data,
+@@ -88,16 +119,14 @@ gst_aaudio_device_provider_on_data (AAudioStream * stream, void *user_data,
+   return AAUDIO_CALLBACK_RESULT_STOP;
+ }
+ 
+-static GList *
+-gst_aaudio_device_provider_probe (GstDeviceProvider * provider)
++static GstDevice *
++gst_aaudio_device_provider_probe_output (GstDeviceProvider * provider)
+ {
+   AAudioStreamBuilder *builder;
+   AAudioStream *stream;
+   aaudio_result_t res;
+   gint32 rate, channels;
+   GstCaps *caps;
+-  GstStructure *properties;
+-  GstDevice *device;
+ 
+   res = AAudio_createStreamBuilder (&builder);
+   if (res != AAUDIO_OK) {
+@@ -138,16 +167,19 @@ gst_aaudio_device_provider_probe (GstDeviceProvider * provider)
+     g_free (description);
+   }
+ 
+-  properties = gst_structure_new ("aaudio-proplist",
+-      "device.api", G_TYPE_STRING, "aaudio",
+-      "is-default", G_TYPE_BOOLEAN, TRUE, NULL);
+-  device = g_object_new (GST_TYPE_AAUDIO_DEVICE, "display-name",
+-      "Default output", "caps", caps, "device-class", "Audio/Sink",
+-      "properties", properties, NULL);
+-  gst_structure_free (properties);
+-  gst_caps_unref (caps);
++  return gst_aaudio_device_new ("Default output", "Audio/Sink", caps);
++}
++
++static GList *
++gst_aaudio_device_provider_probe (GstDeviceProvider * provider)
++{
++  GstDevice *output = gst_aaudio_device_provider_probe_output (provider);
++  GList *devices = NULL;
+ 
+-  return g_list_append (NULL, device);
++  if (output)
++    devices = g_list_append (devices, output);
++  return g_list_append (devices, gst_aaudio_device_new ("Microphone",
++          "Audio/Source", gst_caps_from_string (GST_AAUDIO_CAPS)));
+ }
+ 
+ static void
+@@ -158,8 +190,8 @@ gst_aaudio_device_provider_class_init (GstAAudioDeviceProviderClass * klass)
+   provider_class->probe = gst_aaudio_device_provider_probe;
+ 
+   gst_device_provider_class_set_static_metadata (provider_class,
+-      "AAudio Device Provider", "Sink/Audio",
+-      "Lists the default audio output of Android",
++      "AAudio Device Provider", "Sink/Source/Audio",
++      "Lists the default audio output and input of Android",
+       "Juan José Sánchez Penas <jjsanchez@igalia.com>");
+ 
+   GST_DEBUG_CATEGORY_INIT (gst_aaudio_device_provider_debug,
+-- 
+2.50.1 (Apple Git-155)
+
