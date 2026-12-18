@@ -1,4 +1,4 @@
-From 697ae917617bba7ce6724e020bd91055239adce3 Mon Sep 17 00:00:00 2001
+From 15f815977b66740ae220002b4c323d8d18d9ef5a Mon Sep 17 00:00:00 2001
 From: "Juan J. Sanchez" <jjsanchez@igalia.com>
 Date: Thu, 3 Dec 2026 15:18:52 +0100
 Subject: [PATCH] [GLib] Add API to run scripts without a user gesture Need the
@@ -67,10 +67,10 @@ warns on the annotation, which it does not know.
  8 files changed, 221 insertions(+), 43 deletions(-)
 
 diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp b/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
-index fc5a528411..cba5bdedf9 100644
+index a081d376cffc..a165a5433544 100644
 --- a/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
 +++ b/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
-@@ -4626,29 +4626,7 @@ static void webkitWebViewRunJavaScriptWithParams(WebKitWebView* webView, WebKit:
+@@ -4624,29 +4624,7 @@ static void webkitWebViewRunJavaScriptWithParams(WebKitWebView* webView, WebKit:
      });
  }
  
@@ -101,8 +101,8 @@ index fc5a528411..cba5bdedf9 100644
  {
      g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
      g_return_if_fail(script);
-@@ -4664,7 +4642,7 @@ static void webkitWebViewEvaluateJavascriptInternal(WebKitWebView* webView, cons
-         URL({ }, String::fromUTF8(sourceURI)),
+@@ -4662,7 +4640,7 @@ static void webkitWebViewEvaluateJavascriptInternal(WebKitWebView* webView, cons
+         URL({ }, String::fromUTF8(sourceURI).impl()),
          RunAsAsyncFunction::No,
          std::nullopt,
 -        ForceUserGesture::Yes,
@@ -110,7 +110,7 @@ index fc5a528411..cba5bdedf9 100644
          RemoveTransientActivation::Yes
      };
      webkitWebViewRunJavaScriptWithParams(webView, WTF::move(params), worldName, returnType, WTF::move(task));
-@@ -4690,6 +4668,9 @@ static void webkitWebViewEvaluateJavascriptInternal(WebKitWebView* webView, cons
+@@ -4688,6 +4666,9 @@ static void webkitWebViewEvaluateJavascriptInternal(WebKitWebView* webView, cons
   * If you want to use this method but still prevent web content from executing its own
   * JavaScript, then use #WebKitSettings:enable-javascript-markup.
   *
@@ -120,7 +120,7 @@ index fc5a528411..cba5bdedf9 100644
   * When the operation is finished, @callback will be called. You can then call
   * webkit_web_view_evaluate_javascript_finish() to get the result of the operation.
   *
-@@ -4740,7 +4721,12 @@ static void webkitWebViewEvaluateJavascriptInternal(WebKitWebView* webView, cons
+@@ -4738,7 +4719,12 @@ static void webkitWebViewEvaluateJavascriptInternal(WebKitWebView* webView, cons
   */
  void webkit_web_view_evaluate_javascript(WebKitWebView* webView, const char* script, gssize length, const char* worldName, const char* sourceURI, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
  {
@@ -134,7 +134,7 @@ index fc5a528411..cba5bdedf9 100644
  }
  
  /**
-@@ -4749,7 +4735,8 @@ void webkit_web_view_evaluate_javascript(WebKitWebView* webView, const char* scr
+@@ -4747,7 +4733,8 @@ void webkit_web_view_evaluate_javascript(WebKitWebView* webView, const char* scr
   * @result: a #GAsyncResult
   * @error: return location for error or %NULL to ignore
   *
@@ -144,7 +144,7 @@ index fc5a528411..cba5bdedf9 100644
   *
   * Returns: (transfer full): a #JSCValue with the result of the last executed statement in script
   *    or %NULL in case of error
-@@ -4789,7 +4776,7 @@ static Vector<std::pair<String, JavaScriptEvaluationResult>> parseAsyncFunctionA
+@@ -4787,7 +4774,7 @@ static Vector<std::pair<String, JavaScriptEvaluationResult>> parseAsyncFunctionA
      return argumentsVector;
  }
  
@@ -153,8 +153,8 @@ index fc5a528411..cba5bdedf9 100644
  {
      g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
      g_return_if_fail(body);
-@@ -4812,7 +4799,7 @@ static void webkitWebViewCallAsyncJavascriptFunctionInternal(WebKitWebView* webV
-         URL({ }, String::fromUTF8(sourceURI)),
+@@ -4810,7 +4797,7 @@ static void webkitWebViewCallAsyncJavascriptFunctionInternal(WebKitWebView* webV
+         URL({ }, String::fromUTF8(sourceURI).impl()),
          RunAsAsyncFunction::Yes,
          WTF::move(argumentsVector),
 -        ForceUserGesture::Yes,
@@ -162,7 +162,7 @@ index fc5a528411..cba5bdedf9 100644
          RemoveTransientActivation::Yes
      };
      webkitWebViewRunJavaScriptWithParams(webView, WTF::move(params), worldName, returnType, WTF::move(task));
-@@ -4841,6 +4828,9 @@ static void webkitWebViewCallAsyncJavascriptFunctionInternal(WebKitWebView* webV
+@@ -4839,6 +4826,9 @@ static void webkitWebViewCallAsyncJavascriptFunctionInternal(WebKitWebView* webV
   * If you want to use this method but still prevent web content from executing its own
   * JavaScript, then use #WebKitSettings:enable-javascript-markup.
   *
@@ -172,7 +172,7 @@ index fc5a528411..cba5bdedf9 100644
   * When the operation is finished, @callback will be called. You can then call
   * webkit_web_view_call_async_javascript_function_finish() to get the result of the operation.
   *
-@@ -4892,7 +4882,12 @@ static void webkitWebViewCallAsyncJavascriptFunctionInternal(WebKitWebView* webV
+@@ -4890,7 +4880,12 @@ static void webkitWebViewCallAsyncJavascriptFunctionInternal(WebKitWebView* webV
   */
  void webkit_web_view_call_async_javascript_function(WebKitWebView* webView, const char* body, gssize length, GVariant* arguments, const char* worldName, const char* sourceURI, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
  {
@@ -186,7 +186,7 @@ index fc5a528411..cba5bdedf9 100644
  }
  
  /**
-@@ -4901,7 +4896,8 @@ void webkit_web_view_call_async_javascript_function(WebKitWebView* webView, cons
+@@ -4899,7 +4894,8 @@ void webkit_web_view_call_async_javascript_function(WebKitWebView* webView, cons
   * @result: a #GAsyncResult
   * @error: return location for error or %NULL to ignore
   *
@@ -196,7 +196,7 @@ index fc5a528411..cba5bdedf9 100644
   *
   * Returns: (transfer full): a #JSCValue with the return value of the async function
   *    or %NULL in case of error
-@@ -4936,7 +4932,7 @@ JSCValue* webkit_web_view_call_async_javascript_function_finish(WebKitWebView* w
+@@ -4934,7 +4930,7 @@ JSCValue* webkit_web_view_call_async_javascript_function_finish(WebKitWebView* w
   */
  void webkit_web_view_run_javascript(WebKitWebView* webView, const gchar* script, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
  {
@@ -205,7 +205,7 @@ index fc5a528411..cba5bdedf9 100644
  }
  
  /**
-@@ -5030,12 +5026,12 @@ void webkit_web_view_run_javascript_in_world(WebKitWebView* webView, const gchar
+@@ -5028,12 +5024,12 @@ void webkit_web_view_run_javascript_in_world(WebKitWebView* webView, const gchar
  {
      g_return_if_fail(worldName);
  
@@ -221,7 +221,7 @@ index fc5a528411..cba5bdedf9 100644
  
  /**
 diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in b/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in
-index 40cab8c793..13335874cc 100644
+index 40cab8c793d9..13335874cc0a 100644
 --- a/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in
 +++ b/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in
 @@ -672,6 +672,66 @@ webkit_web_view_evaluate_javascript                  (WebKitWebView
@@ -352,7 +352,7 @@ index 40cab8c793..13335874cc 100644
  webkit_web_view_call_async_javascript_function_finish(WebKitWebView             *web_view,
                                                        GAsyncResult              *result,
 diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebViewInternal.h b/Source/WebKit/UIProcess/API/glib/WebKitWebViewInternal.h
-index dd77f47e15..9387f7f241 100644
+index dd77f47e157e..9387f7f24106 100644
 --- a/Source/WebKit/UIProcess/API/glib/WebKitWebViewInternal.h
 +++ b/Source/WebKit/UIProcess/API/glib/WebKitWebViewInternal.h
 @@ -26,7 +26,6 @@
@@ -364,7 +364,7 @@ index dd77f47e15..9387f7f241 100644
  WK_EXPORT void webkitWebViewForceRepaintForTesting(WebKitWebView*, ForceRepaintCallback, gpointer userData);
  WK_EXPORT void webkitSetCachedProcessSuspensionDelayForTesting(double seconds);
 diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestUIClient.cpp b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestUIClient.cpp
-index 97827a9403..e5d49977e9 100644
+index 97827a9403bc..e5d49977e956 100644
 --- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestUIClient.cpp
 +++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestUIClient.cpp
 @@ -761,10 +761,8 @@ static void testWebViewJavaScriptDialogs(UIClientTest* test, gconstpointer)
@@ -411,7 +411,7 @@ index 97827a9403..e5d49977e9 100644
      // Reload should trigger onbeforeunload.
  #if 0
 diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitPolicyClient.cpp b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitPolicyClient.cpp
-index baae249dcb..6d71c3f5f0 100644
+index baae249dcbca..6d71c3f5f062 100644
 --- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitPolicyClient.cpp
 +++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitPolicyClient.cpp
 @@ -141,7 +141,7 @@ public:
@@ -424,7 +424,7 @@ index baae249dcb..6d71c3f5f0 100644
          // Spin until autoplay status is reported, the run JS API can
          // complete its main loop before the promises in autoplay-check fire.
 diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitWebView.cpp b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitWebView.cpp
-index a646b0d6a4..187088fc32 100644
+index a646b0d6a46e..187088fc32c9 100644
 --- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitWebView.cpp
 +++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitWebView.cpp
 @@ -897,6 +897,51 @@ static void testWebViewRunJavaScript(WebViewTest* test, gconstpointer)
@@ -488,7 +488,7 @@ index a646b0d6a4..187088fc32 100644
  #if ENABLE(FULLSCREEN_API)
      FullScreenClientTest::add("WebKitWebView", "fullscreen", testWebViewFullScreen);
 diff --git a/Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.cpp b/Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.cpp
-index 9af786a2ec..2327ad30c0 100644
+index 508b072bb6c8..01a0221779a4 100644
 --- a/Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.cpp
 +++ b/Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.cpp
 @@ -21,7 +21,6 @@
@@ -523,7 +523,7 @@ index 9af786a2ec..2327ad30c0 100644
      return m_javascriptResult.get();
  }
 diff --git a/Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.h b/Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.h
-index 73b1e31233..8e45243f7a 100644
+index 73b1e3123341..8e45243f7a78 100644
 --- a/Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.h
 +++ b/Tools/TestWebKitAPI/glib/WebKitGLib/WebViewTest.h
 @@ -100,7 +100,8 @@ public:
