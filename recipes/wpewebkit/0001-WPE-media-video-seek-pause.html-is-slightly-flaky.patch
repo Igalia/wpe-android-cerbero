@@ -1,4 +1,4 @@
-From ed3b4fe352b697aaa7df4ff8dd0d57a099b57bfd Mon Sep 17 00:00:00 2001
+From f894e4cd267e153ef2ce4187228442a8e8f8d52d Mon Sep 17 00:00:00 2001
 From: "Alejandro G. Castro" <alex@igalia.com>
 Date: Thu, 19 Nov 2026 15:25:45 +0100
 Subject: [PATCH] [WPE] media/video-seek-pause.html is slightly flaky
@@ -36,10 +36,10 @@ Covered by media/video-seek-pause.html, no longer flaky.
  3 files changed, 16 insertions(+), 2 deletions(-)
 
 diff --git a/LayoutTests/platform/glib/TestExpectations b/LayoutTests/platform/glib/TestExpectations
-index bf225a1a9352..9ba44102e720 100644
+index 569768c1dc5f..fd97275cd7ed 100644
 --- a/LayoutTests/platform/glib/TestExpectations
 +++ b/LayoutTests/platform/glib/TestExpectations
-@@ -5071,7 +5071,6 @@ webkit.org/b/225407 imported/w3c/web-platform-tests/css/css-animations/nested-sc
+@@ -5203,7 +5203,6 @@ webkit.org/b/225407 imported/w3c/web-platform-tests/css/css-animations/nested-sc
  webkit.org/b/315615 media/media-vp8-hiddenframes.html [ ImageOnlyFailure Pass ]
  webkit.org/b/315615 media/media-vp8-hiddenframes-decoder-in-content-process.html [ ImageOnlyFailure Pass ]
  webkit.org/b/323781 webrtc/concurrentVideoPlayback2.html [ Failure Pass Timeout ]
@@ -48,18 +48,18 @@ index bf225a1a9352..9ba44102e720 100644
  webkit.org/b/305514 imported/w3c/web-platform-tests/fullscreen/rendering/fullscreen-root-block-scroll.html [ Failure Pass ]
  webkit.org/b/326318 imported/w3c/web-platform-tests/fullscreen/api/document-fullscreen-keyboard-lock-escape.window.html [ Pass Failure ]
 diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
-index 124e2aa56e29..53e2feae8fb3 100644
+index 25c5744816dd..2120a705ced4 100644
 --- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
 +++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
-@@ -480,6 +480,7 @@ bool MediaPlayerPrivateGStreamer::isPipelineWaitingPreroll() const
- void MediaPlayerPrivateGStreamer::play()
+@@ -491,6 +491,7 @@ void MediaPlayerPrivateGStreamer::play()
  {
      GST_DEBUG_OBJECT(pipeline(), "Processing playback request");
+     m_isPausedByClient = false;
 +    m_isPauseDeferredUntilPrerolled = false;
      if (isMediaStreamPlayer()) {
          m_pausedTime.reset();
          if (m_startTime.isInvalid())
-@@ -540,6 +541,11 @@ void MediaPlayerPrivateGStreamer::pause()
+@@ -550,6 +551,11 @@ void MediaPlayerPrivateGStreamer::pause()
  #if ENABLE(MEDIA_TELEMETRY)
          MediaTelemetryReport::singleton().reportPlaybackState(MediaTelemetryReport::AVPipelineState::Pause);
  #endif
@@ -68,10 +68,10 @@ index 124e2aa56e29..53e2feae8fb3 100644
 +        GST_DEBUG_OBJECT(pipeline(), "pipeline is waiting preroll (after seek or flush), pausing once it prerolled");
 +        m_isPauseDeferredUntilPrerolled = true;
 +        m_isPipelinePlaying = false;
-     } else if (result == ChangePipelineStateResult::Failed)
+     } else if (result == ChangePipelineStateResult::Failed) {
          loadingFailed(MediaPlayer::NetworkState::Empty);
- }
-@@ -3126,8 +3132,10 @@ void MediaPlayerPrivateGStreamer::updateStates()
+         return;
+@@ -3328,8 +3334,10 @@ void MediaPlayerPrivateGStreamer::updateStates()
          }
  
          bool shouldPauseForBuffering = false;
@@ -82,7 +82,7 @@ index 124e2aa56e29..53e2feae8fb3 100644
              if (!m_areVolumeAndMuteInitialized) {
                  notifyPlayerOfVolumeChange();
                  notifyPlayerOfMute();
-@@ -3140,6 +3148,11 @@ void MediaPlayerPrivateGStreamer::updateStates()
+@@ -3342,6 +3350,11 @@ void MediaPlayerPrivateGStreamer::updateStates()
                  GST_INFO_OBJECT(pipeline(), "[Buffering] Restarting playback (because of buffering or resuming from zero playback rate)");
                  changePipelineState(GST_STATE_PLAYING);
              }
@@ -94,7 +94,7 @@ index 124e2aa56e29..53e2feae8fb3 100644
          } else if (m_currentState == GST_STATE_PLAYING) {
              m_isPaused = false;
  
-@@ -3172,7 +3185,7 @@ void MediaPlayerPrivateGStreamer::updateStates()
+@@ -3385,7 +3398,7 @@ void MediaPlayerPrivateGStreamer::updateStates()
          // Emitting this notification in more cases triggers unwanted code paths
          // and test timeouts.
          if (stateReallyChanged && (m_oldState != m_currentState) && (m_oldState == GST_STATE_PAUSED && m_currentState == GST_STATE_PLAYING) && !shouldPauseForBuffering
@@ -104,10 +104,10 @@ index 124e2aa56e29..53e2feae8fb3 100644
              shouldUpdatePlaybackState = true;
          }
 diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
-index f3ca7857814d..5f7fadec5aa8 100644
+index 9d820fdaf039..cd3a6a13b880 100644
 --- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
 +++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
-@@ -422,6 +422,8 @@ protected:
+@@ -449,6 +449,8 @@ protected:
      bool m_isPaused { true };
      float m_playbackRate { 1 };
      PlaybackRatePausedState m_playbackRatePausedState { PlaybackRatePausedState::InitiallyPaused };

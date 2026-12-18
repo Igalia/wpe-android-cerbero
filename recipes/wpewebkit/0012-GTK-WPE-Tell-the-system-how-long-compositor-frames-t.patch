@@ -1,4 +1,4 @@
-From c08188c2bd8a0480bf759ac6cc5d24f1688160f6 Mon Sep 17 00:00:00 2001
+From 5131b7491d7f29067f0a656430beb35adaca74ec Mon Sep 17 00:00:00 2001
 From: "Alejandro G. Castro" <alex@igalia.com>
 Date: Thu, 17 Dec 2026 14:41:26 +0100
 Subject: [PATCH] [GTK][WPE] Tell the system how long compositor frames take:
@@ -134,7 +134,7 @@ Test: Tools/TestWebKitAPI/Tests/WTF/Threading.cpp
  create mode 100644 Source/WTF/wtf/linux/SchedAttr.h
 
 diff --git a/Source/WTF/wtf/CMakeLists.txt b/Source/WTF/wtf/CMakeLists.txt
-index 169746b30755..430394d8e21b 100644
+index a0bfe308e6b4..a73d410535d2 100644
 --- a/Source/WTF/wtf/CMakeLists.txt
 +++ b/Source/WTF/wtf/CMakeLists.txt
 @@ -243,6 +243,7 @@ set(WTF_PUBLIC_HEADERS
@@ -145,7 +145,7 @@ index 169746b30755..430394d8e21b 100644
      PlainGregorianDateTime.h
      Platform.h
      PlatformCallingConventions.h
-@@ -593,6 +594,7 @@ set(WTF_SOURCES
+@@ -595,6 +596,7 @@ set(WTF_SOURCES
      ParallelHelperPool.cpp
      ParallelJobsGeneric.cpp
      ParkingLot.cpp
@@ -153,7 +153,7 @@ index 169746b30755..430394d8e21b 100644
      PlainGregorianDateTime.cpp
      PreciseSum.cpp
      PrintStream.cpp
-@@ -787,6 +789,7 @@ elseif (CMAKE_SYSTEM_NAME MATCHES "Linux")
+@@ -791,6 +793,7 @@ elseif (CMAKE_SYSTEM_NAME MATCHES "Linux")
          linux/CurrentProcessMemoryStatus.h
          linux/HighPriorityThreads.h
          linux/ProcessMemoryFootprint.h
@@ -543,10 +543,10 @@ index d1349f50dd39..acd3250737c4 100644
      posix/SocketPOSIX.h
  
 diff --git a/Source/WTF/wtf/Threading.h b/Source/WTF/wtf/Threading.h
-index c297504a0561..0df6a71086e8 100644
+index ab1bd2465125..e05de77bba84 100644
 --- a/Source/WTF/wtf/Threading.h
 +++ b/Source/WTF/wtf/Threading.h
-@@ -203,6 +203,8 @@ public:
+@@ -202,6 +202,8 @@ public:
      WTF_EXPORT_PRIVATE static ThreadIdentifier currentID();
      ThreadIdentifier id() const { return m_id; }
      WTF_EXPORT_PRIVATE static bool mayLowerNiceLevelToZero();
@@ -555,7 +555,7 @@ index c297504a0561..0df6a71086e8 100644
  #endif
      WTF_EXPORT_PRIVATE bool signal(int signalNumber);
  #endif
-@@ -317,7 +319,7 @@ public:
+@@ -308,7 +310,7 @@ public:
  #endif
  
  private:
@@ -564,7 +564,7 @@ index c297504a0561..0df6a71086e8 100644
      // updateSchedulingAttributes for the first time + initialization bookkeeping
      NODELETE void initializeSchedulingAttributes();
  
-@@ -426,6 +428,8 @@ protected:
+@@ -420,6 +422,8 @@ protected:
  #elif USE(PTHREADS)
  #if OS(LINUX)
      ThreadIdentifier m_id { 0 };
@@ -681,7 +681,7 @@ index 000000000000..2e300ff18901
 +
 +} // namespace WTF
 diff --git a/Source/WTF/wtf/posix/ThreadingPOSIX.cpp b/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
-index f6ccdc082ef1..92de6094f79d 100644
+index cc783ad74ec6..099e58fe3db8 100644
 --- a/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
 +++ b/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
 @@ -55,22 +55,7 @@
@@ -828,7 +828,7 @@ index 42a08f454800..a691379a8b54 100644
  }
  
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp
-index 47bcf318ea51..20e9427f0f15 100644
+index b75d89c5cf3d..e9caa14699ce 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp
 @@ -170,6 +170,14 @@ void DrawingAreaCoordinatedGraphics::backgroundColorDidChange()
@@ -847,7 +847,7 @@ index 47bcf318ea51..20e9427f0f15 100644
  {
      if (m_renderer)
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.h b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.h
-index 144a52b0535b..c400fae6947f 100644
+index cbde15f67a20..26f96373b8eb 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.h
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.h
 @@ -72,6 +72,7 @@ private:
@@ -859,7 +859,7 @@ index 144a52b0535b..c400fae6947f 100644
      void releaseMemory(WTF::Critical) override;
  
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/FrameRenderer.h b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/FrameRenderer.h
-index 00c4231598a4..4b546028a226 100644
+index fd86c725ddae..914579f5de56 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/FrameRenderer.h
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/FrameRenderer.h
 @@ -57,6 +57,7 @@ public:
@@ -871,10 +871,10 @@ index 00c4231598a4..4b546028a226 100644
      virtual void fillGLInformation(RenderProcessInfo&&, CompletionHandler<void(RenderProcessInfo&&)>&&) = 0;
  
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.cpp
-index 77de7817b028..65179f07b0dc 100644
+index 53314e929b3e..40d2ee29d2e0 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.cpp
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.cpp
-@@ -337,6 +337,11 @@ void LayerTreeHost::backgroundColorDidChange()
+@@ -376,6 +376,11 @@ void LayerTreeHost::backgroundColorDidChange()
      m_compositor->backgroundColorDidChange();
  }
  
@@ -887,10 +887,10 @@ index 77de7817b028..65179f07b0dc 100644
  {
      layer.setDamagePropagationEnabled(!!m_damageInGlobalCoordinateSpace);
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.h b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.h
-index dcbc79c5a984..aa8c332c731b 100644
+index e2316ac3d21b..7da11fb8ea9d 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.h
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.h
-@@ -119,6 +119,7 @@ private:
+@@ -121,6 +121,7 @@ private:
      void resume() override;
      void sizeDidChange() override;
      void backgroundColorDidChange() override;
@@ -899,7 +899,7 @@ index dcbc79c5a984..aa8c332c731b 100644
      bool ensureDrawing() override;
      void fillGLInformation(RenderProcessInfo&&, CompletionHandler<void(RenderProcessInfo&&)>&&) override;
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
-index e644955e8987..3b51f5688c51 100644
+index 682a0eebfd82..5de1e6fc3fcf 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
 @@ -48,6 +48,7 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
@@ -962,15 +962,15 @@ index e644955e8987..3b51f5688c51 100644
      });
  }
  
-@@ -143,6 +166,8 @@ void ThreadedCompositor::invalidate()
+@@ -142,6 +165,8 @@ void ThreadedCompositor::invalidate()
  
      m_didCompositeRunLoopObserver->invalidate();
      m_workQueue->dispatchSync([this] {
 +        m_performanceHint.session = nullptr;
 +
          // Update the scene at this point ensures the layers state are correctly propagated.
-         m_sceneState->flushCompositingState(CompositionReason::RenderingUpdate, m_sceneState->takeRenderingUpdate());
- 
+         auto maxRenderingUpdateId = std::numeric_limits<uint64_t>::max();
+         m_sceneState->flushCompositingState(CompositionReason::RenderingUpdate, m_sceneState->takeRenderingUpdates(maxRenderingUpdateId), maxRenderingUpdateId);
 @@ -161,6 +186,7 @@ void ThreadedCompositor::startRenderTimer()
      assertIsHeld(m_state.lock);
      ASSERT(!m_state.isRenderTimerActive);
@@ -1010,7 +1010,7 @@ index e644955e8987..3b51f5688c51 100644
  
      if (m_suspendedCount > 0)
          return;
-@@ -518,10 +552,13 @@ void ThreadedCompositor::renderLayerTree()
+@@ -530,10 +564,13 @@ void ThreadedCompositor::renderLayerTree()
  
      WTFEmitSignpost(this, DidRenderFrame, "reasons: %s", makeUTF8CString(reasonsToString(reasons)));
  
@@ -1024,7 +1024,7 @@ index e644955e8987..3b51f5688c51 100644
  
      RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }] {
          if (m_layerTreeHost)
-@@ -529,6 +566,38 @@ void ThreadedCompositor::renderLayerTree()
+@@ -541,6 +578,38 @@ void ThreadedCompositor::renderLayerTree()
      });
  }
  
@@ -1060,11 +1060,11 @@ index e644955e8987..3b51f5688c51 100644
 +    });
 +}
 +
- void ThreadedCompositor::requestCompositionForRenderingUpdate(uint64_t renderingUpdateID, Function<void()>&& didCompositeFunction)
+ void ThreadedCompositor::requestCompositionForRenderingUpdate(uint64_t renderingUpdateID)
  {
      ASSERT(RunLoop::isMain());
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h
-index b2890748d0cf..a64ee5dee00e 100644
+index b7218fd1ffc6..d2fffc1e252d 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h
 @@ -52,11 +52,13 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
@@ -1105,22 +1105,22 @@ index b2890748d0cf..a64ee5dee00e 100644
  
      const Ref<WorkQueue> m_workQueue;
      CheckedPtr<LayerTreeHost> m_layerTreeHost;
-@@ -146,6 +158,7 @@ private:
-     std::atomic<unsigned> m_suspendedCount { 0 };
+@@ -147,6 +159,7 @@ private:
+     std::atomic<uint64_t> m_lastCompositedRenderingUpdateID { 0 };
      WebCore::IntSize m_viewportSize;
      float m_deviceScaleFactor { 1 };
 +    FrameIntervals m_frameIntervals;
  
      enum class State {
          Idle,
-@@ -160,6 +173,7 @@ private:
+@@ -161,6 +174,7 @@ private:
          mutable Lock lock;
          State state WTF_GUARDED_BY_LOCK(lock) { State::Idle };
          bool isRenderTimerActive WTF_GUARDED_BY_LOCK(lock) { false };
 +        MonotonicTime renderTimerActivationTime WTF_GUARDED_BY_LOCK(lock);
          bool isWaitingForTiles WTF_GUARDED_BY_LOCK(lock) { false };
          OptionSet<WebCore::CompositionReason> reasons WTF_GUARDED_BY_LOCK(lock);
-         std::optional<uint64_t> renderingUpdateID WTF_GUARDED_BY_LOCK(lock);
+         Vector<uint64_t, 2> renderingUpdates WTF_GUARDED_BY_LOCK(lock);
 @@ -195,6 +209,16 @@ private:
      } m_damage;
  
