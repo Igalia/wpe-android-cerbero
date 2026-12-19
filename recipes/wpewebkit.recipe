@@ -1,5 +1,7 @@
 # -*- Mode: Python -*- vi:si:et:sw=4:sts=4:ts=4:syntax=python
 
+from pathlib import Path
+
 class Recipe(recipe.Recipe):
     name = 'wpewebkit'
     btype = BuildType.CMAKE
@@ -200,6 +202,16 @@ class Recipe(recipe.Recipe):
         if pgo_flags:
             self.append_env('CFLAGS', pgo_flags)
             self.append_env('CXXFLAGS', pgo_flags)
+        if pgo:
+            # The counters of a static function are named after the path of its source file,
+            # which CMake gives as an absolute path: a build in another directory than the
+            # training's (the instrumented packages are built in one of their own) would not
+            # find them in the profile, and would build those functions, most of them lambdas and
+            # helpers of the unified sources, without it. Strip the names down to the path
+            # inside the checkout, e.g. b/WebCore/DerivedSources/unified-sources/<file>.cpp;<name>.
+            strip = f'-mllvm -static-func-strip-dirname-prefix={len(Path(self.config_src_dir).parts)}'
+            self.append_env('CFLAGS', strip)
+            self.append_env('CXXFLAGS', strip)
         # WPEWEBKIT_LTO=thin, full or off: link-time optimization. Builds with a profile get thin
         # unless it says otherwise.
         lto = os.environ.get('WPEWEBKIT_LTO', 'thin' if self.pgo_profile else 'off')
