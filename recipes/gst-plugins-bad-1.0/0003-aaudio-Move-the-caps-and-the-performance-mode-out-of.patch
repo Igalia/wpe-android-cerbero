@@ -1,0 +1,329 @@
+From 8cffd48539fbf4efc6dd26df5f0be1a0b76d629c Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Juan=20Jos=C3=A9=20S=C3=A1nchez=20Penas?=
+ <jjsanchez@igalia.com>
+Date: Thu, 17 Dec 2026 15:17:05 +0100
+Subject: [PATCH 3/5] aaudio: Move the caps and the performance mode out of the
+ sink
+
+This is a refactoring: what aaudiosink does stays the same.
+
+The caps, the performance mode enum and the function that turns a mode
+into one of AAudio's were private to aaudiosink, and a source for
+AAudio's inputs needs them too. They move to gstaaudioutil, which the
+sink and the device provider use.
+---
+ sys/aaudio/gstaaudiodeviceprovider.c |  2 +-
+ sys/aaudio/gstaaudiosink.c           | 72 ++----------------------
+ sys/aaudio/gstaaudiosink.h           |  3 -
+ sys/aaudio/gstaaudioutil.c           | 83 ++++++++++++++++++++++++++++
+ sys/aaudio/gstaaudioutil.h           | 53 ++++++++++++++++++
+ sys/aaudio/meson.build               |  2 +
+ 6 files changed, 143 insertions(+), 72 deletions(-)
+ create mode 100644 subprojects/gst-plugins-bad/sys/aaudio/gstaaudioutil.c
+ create mode 100644 subprojects/gst-plugins-bad/sys/aaudio/gstaaudioutil.h
+
+diff --git a/sys/aaudio/gstaaudiodeviceprovider.c b/sys/aaudio/gstaaudiodeviceprovider.c
+index 39d9fe8..025940a 100644
+--- a/sys/aaudio/gstaaudiodeviceprovider.c
++++ b/sys/aaudio/gstaaudiodeviceprovider.c
+@@ -37,7 +37,7 @@
+ #endif
+ 
+ #include "gstaaudiodeviceprovider.h"
+-#include "gstaaudiosink.h"
++#include "gstaaudioutil.h"
+ 
+ #include <aaudio/AAudio.h>
+ 
+diff --git a/sys/aaudio/gstaaudiosink.c b/sys/aaudio/gstaaudiosink.c
+index 725d612..9b47f7a 100644
+--- a/sys/aaudio/gstaaudiosink.c
++++ b/sys/aaudio/gstaaudiosink.c
+@@ -52,51 +52,11 @@
+ 
+ #include "gstaaudiosink.h"
+ #include "gstaaudioringbuffer.h"
++#include "gstaaudioutil.h"
+ 
+ GST_DEBUG_CATEGORY (gst_aaudio_sink_debug);
+ #define GST_CAT_DEFAULT gst_aaudio_sink_debug
+ 
+-/**
+- * GstAAudioPerformanceMode:
+- * @GST_AAUDIO_PERFORMANCE_MODE_AUTO: Choose from the role and the buffer time
+- * @GST_AAUDIO_PERFORMANCE_MODE_NONE: No preference
+- * @GST_AAUDIO_PERFORMANCE_MODE_POWER_SAVING: Save power, with a longer latency
+- * @GST_AAUDIO_PERFORMANCE_MODE_LOW_LATENCY: Low latency, without the device's
+- *   effects
+- *
+- * Since: 1.30
+- */
+-typedef enum
+-{
+-  GST_AAUDIO_PERFORMANCE_MODE_AUTO,
+-  GST_AAUDIO_PERFORMANCE_MODE_NONE,
+-  GST_AAUDIO_PERFORMANCE_MODE_POWER_SAVING,
+-  GST_AAUDIO_PERFORMANCE_MODE_LOW_LATENCY,
+-} GstAAudioPerformanceMode;
+-
+-#define GST_TYPE_AAUDIO_PERFORMANCE_MODE (gst_aaudio_performance_mode_get_type ())
+-static GType
+-gst_aaudio_performance_mode_get_type (void)
+-{
+-  static gsize type = 0;
+-  static const GEnumValue values[] = {
+-    {GST_AAUDIO_PERFORMANCE_MODE_AUTO,
+-        "Choose from the role and the buffer time", "auto"},
+-    {GST_AAUDIO_PERFORMANCE_MODE_NONE, "No preference", "none"},
+-    {GST_AAUDIO_PERFORMANCE_MODE_POWER_SAVING,
+-        "Save power, with a longer latency", "power-saving"},
+-    {GST_AAUDIO_PERFORMANCE_MODE_LOW_LATENCY,
+-        "Low latency, without the device's effects", "low-latency"},
+-    {0, NULL, NULL}
+-  };
+-
+-  if (g_once_init_enter (&type)) {
+-    GType tmp = g_enum_register_static ("GstAAudioPerformanceMode", values);
+-    g_once_init_leave (&type, tmp);
+-  }
+-  return (GType) type;
+-}
+-
+ enum
+ {
+   PROP_0,
+@@ -106,10 +66,6 @@ enum
+ 
+ #define DEFAULT_PERFORMANCE_MODE GST_AAUDIO_PERFORMANCE_MODE_AUTO
+ 
+-/* Below this buffer time, in microseconds, the auto performance mode asks for
+- * low latency. */
+-#define LOW_LATENCY_BUFFER_TIME 100000
+-
+ typedef struct
+ {
+   const gchar *role;
+@@ -155,10 +111,7 @@ struct _GstAAudioSink
+ static GstStaticPadTemplate sink_template = GST_STATIC_PAD_TEMPLATE ("sink",
+     GST_PAD_SINK,
+     GST_PAD_ALWAYS,
+-    GST_STATIC_CAPS ("audio/x-raw, "
+-        "format = (string) " GST_AAUDIO_FORMATS ", "
+-        "layout = (string) interleaved, "
+-        "rate = (int) [ 8000, 192000 ], " "channels = (int) [ 1, 2 ]"));
++    GST_STATIC_CAPS (GST_AAUDIO_CAPS));
+ 
+ #define gst_aaudio_sink_parent_class parent_class
+ G_DEFINE_TYPE (GstAAudioSink, gst_aaudio_sink, GST_TYPE_AUDIO_BASE_SINK);
+@@ -268,25 +221,8 @@ gst_aaudio_sink_stream_config (GstAAudioSink * self, gint64 buffer_time,
+   GST_DEBUG_OBJECT (self, "Role %s", GST_STR_NULL (role->role));
+   *usage = role->usage;
+   *content_type = role->content_type;
+-
+-  switch (mode) {
+-    case GST_AAUDIO_PERFORMANCE_MODE_NONE:
+-      *performance_mode = AAUDIO_PERFORMANCE_MODE_NONE;
+-      break;
+-    case GST_AAUDIO_PERFORMANCE_MODE_POWER_SAVING:
+-      *performance_mode = AAUDIO_PERFORMANCE_MODE_POWER_SAVING;
+-      break;
+-    case GST_AAUDIO_PERFORMANCE_MODE_LOW_LATENCY:
+-      *performance_mode = AAUDIO_PERFORMANCE_MODE_LOW_LATENCY;
+-      break;
+-    case GST_AAUDIO_PERFORMANCE_MODE_AUTO:
+-    default:
+-      if (buffer_time > 0 && buffer_time < LOW_LATENCY_BUFFER_TIME)
+-        *performance_mode = AAUDIO_PERFORMANCE_MODE_LOW_LATENCY;
+-      else
+-        *performance_mode = role->performance_mode;
+-      break;
+-  }
++  *performance_mode = gst_aaudio_performance_mode_choose (mode, buffer_time,
++      role->performance_mode);
+ }
+ 
+ static void
+diff --git a/sys/aaudio/gstaaudiosink.h b/sys/aaudio/gstaaudiosink.h
+index 4a2242e..13f5e2a 100644
+--- a/sys/aaudio/gstaaudiosink.h
++++ b/sys/aaudio/gstaaudiosink.h
+@@ -26,9 +26,6 @@
+ 
+ G_BEGIN_DECLS
+ 
+-/* The formats that aaudiosink plays. */
+-#define GST_AAUDIO_FORMATS "{ " GST_AUDIO_NE (F32) ", " GST_AUDIO_NE (S16) " }"
+-
+ #define GST_TYPE_AAUDIO_SINK (gst_aaudio_sink_get_type ())
+ G_DECLARE_FINAL_TYPE (GstAAudioSink, gst_aaudio_sink, GST, AAUDIO_SINK,
+     GstAudioBaseSink);
+diff --git a/sys/aaudio/gstaaudioutil.c b/sys/aaudio/gstaaudioutil.c
+new file mode 100644
+index 0000000..7644d8b
+--- /dev/null
++++ b/sys/aaudio/gstaaudioutil.c
+@@ -0,0 +1,83 @@
++/* GStreamer
++ * Copyright (C) 2026 Igalia, S.L.
++ *     Author: Juan José Sánchez Penas <jjsanchez@igalia.com>
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the
++ * Free Software Foundation, Inc., 51 Franklin St, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++#ifdef HAVE_CONFIG_H
++#include "config.h"
++#endif
++
++#include "gstaaudioutil.h"
++
++/* Below this buffer time, in microseconds, the auto performance mode asks for
++ * low latency. */
++#define LOW_LATENCY_BUFFER_TIME 100000
++
++/**
++ * GstAAudioPerformanceMode:
++ * @GST_AAUDIO_PERFORMANCE_MODE_AUTO: Choose from the role and the buffer time
++ * @GST_AAUDIO_PERFORMANCE_MODE_NONE: No preference
++ * @GST_AAUDIO_PERFORMANCE_MODE_POWER_SAVING: Save power, with a longer latency
++ * @GST_AAUDIO_PERFORMANCE_MODE_LOW_LATENCY: Low latency, without the device's
++ *   effects
++ *
++ * Since: 1.30
++ */
++GType
++gst_aaudio_performance_mode_get_type (void)
++{
++  static gsize type = 0;
++  static const GEnumValue values[] = {
++    {GST_AAUDIO_PERFORMANCE_MODE_AUTO,
++        "Choose from the role and the buffer time", "auto"},
++    {GST_AAUDIO_PERFORMANCE_MODE_NONE, "No preference", "none"},
++    {GST_AAUDIO_PERFORMANCE_MODE_POWER_SAVING,
++        "Save power, with a longer latency", "power-saving"},
++    {GST_AAUDIO_PERFORMANCE_MODE_LOW_LATENCY,
++        "Low latency, without the device's effects", "low-latency"},
++    {0, NULL, NULL}
++  };
++
++  if (g_once_init_enter (&type)) {
++    GType tmp = g_enum_register_static ("GstAAudioPerformanceMode", values);
++    g_once_init_leave (&type, tmp);
++  }
++  return (GType) type;
++}
++
++/* The mode a stream asks AAudio for: the one set, or in the auto mode low
++ * latency for a buffer time in microseconds that needs it, and the role's
++ * otherwise. */
++aaudio_performance_mode_t
++gst_aaudio_performance_mode_choose (GstAAudioPerformanceMode mode,
++    gint64 buffer_time, aaudio_performance_mode_t role_mode)
++{
++  switch (mode) {
++    case GST_AAUDIO_PERFORMANCE_MODE_NONE:
++      return AAUDIO_PERFORMANCE_MODE_NONE;
++    case GST_AAUDIO_PERFORMANCE_MODE_POWER_SAVING:
++      return AAUDIO_PERFORMANCE_MODE_POWER_SAVING;
++    case GST_AAUDIO_PERFORMANCE_MODE_LOW_LATENCY:
++      return AAUDIO_PERFORMANCE_MODE_LOW_LATENCY;
++    case GST_AAUDIO_PERFORMANCE_MODE_AUTO:
++    default:
++      if (buffer_time > 0 && buffer_time < LOW_LATENCY_BUFFER_TIME)
++        return AAUDIO_PERFORMANCE_MODE_LOW_LATENCY;
++      return role_mode;
++  }
++}
+diff --git a/sys/aaudio/gstaaudioutil.h b/sys/aaudio/gstaaudioutil.h
+new file mode 100644
+index 0000000..4d649ca
+--- /dev/null
++++ b/sys/aaudio/gstaaudioutil.h
+@@ -0,0 +1,53 @@
++/* GStreamer
++ * Copyright (C) 2026 Igalia, S.L.
++ *     Author: Juan José Sánchez Penas <jjsanchez@igalia.com>
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the
++ * Free Software Foundation, Inc., 51 Franklin St, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++#pragma once
++
++#include <gst/gst.h>
++#include <gst/audio/audio.h>
++#include <aaudio/AAudio.h>
++
++G_BEGIN_DECLS
++
++/* The audio that aaudiosink plays. */
++#define GST_AAUDIO_FORMATS "{ " GST_AUDIO_NE (F32) ", " GST_AUDIO_NE (S16) " }"
++#define GST_AAUDIO_CAPS "audio/x-raw, " \
++    "format = (string) " GST_AAUDIO_FORMATS ", " \
++    "layout = (string) interleaved, " \
++    "rate = (int) [ 8000, 192000 ], " "channels = (int) [ 1, 2 ]"
++
++typedef enum
++{
++  GST_AAUDIO_PERFORMANCE_MODE_AUTO,
++  GST_AAUDIO_PERFORMANCE_MODE_NONE,
++  GST_AAUDIO_PERFORMANCE_MODE_POWER_SAVING,
++  GST_AAUDIO_PERFORMANCE_MODE_LOW_LATENCY,
++} GstAAudioPerformanceMode;
++
++#define GST_TYPE_AAUDIO_PERFORMANCE_MODE (gst_aaudio_performance_mode_get_type ())
++G_GNUC_INTERNAL
++GType gst_aaudio_performance_mode_get_type (void);
++
++G_GNUC_INTERNAL
++aaudio_performance_mode_t gst_aaudio_performance_mode_choose
++    (GstAAudioPerformanceMode mode, gint64 buffer_time,
++    aaudio_performance_mode_t role_mode);
++
++G_END_DECLS
+diff --git a/sys/aaudio/meson.build b/sys/aaudio/meson.build
+index 3cd1ce1..035d936 100644
+--- a/sys/aaudio/meson.build
++++ b/sys/aaudio/meson.build
+@@ -3,12 +3,14 @@ aaudio_sources = [
+   'gstaaudioplugin.c',
+   'gstaaudioringbuffer.c',
+   'gstaaudiosink.c',
++  'gstaaudioutil.c',
+ ]
+ 
+ aaudio_headers = [
+   'gstaaudiodeviceprovider.h',
+   'gstaaudioringbuffer.h',
+   'gstaaudiosink.h',
++  'gstaaudioutil.h',
+ ]
+ 
+ doc_sources = []
+-- 
+2.50.1 (Apple Git-155)
+
