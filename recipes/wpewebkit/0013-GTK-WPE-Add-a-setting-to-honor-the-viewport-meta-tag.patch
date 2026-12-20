@@ -1,0 +1,332 @@
+From ce5ff92cf68e546e5447777bc6d7718d6b799070 Mon Sep 17 00:00:00 2001
+From: "Alejandro G. Castro" <alex@igalia.com>
+Date: Sun, 20 Dec 2026 11:17:04 +0100
+Subject: [PATCH] [GTK][WPE] Add a setting to honor the viewport meta tag Need
+ the bug URL (OOPS!).
+
+Reviewed by NOBODY (OOPS!).
+
+GTK and WPE apply the viewport meta tag of a page only in fixed layout
+mode, which only the C API (WKPageSetUseFixedLayout) turns on: with the
+GLib API every page is laid out at the width of the view, whatever its
+tag asks for. On a phone, a page that asks for a width in pixels, or a
+desktop page without the tag, which mobile browsers lay out at 980
+pixels and scale to fit, is laid out in the width of the view instead
+and scrolls sideways (WPE on Android, a Pixel 7: 411 CSS pixels for
+every page, where Chrome uses 980, 850 or 1200 as each page asks).
+
+Add WebKitSettings:enable-meta-viewport, off by default, backed by a new
+preference, MetaViewportEnabled. When it turns on, the page uses fixed
+layout and applies the viewport of its document; when it turns off, the
+page goes back to the width of the view at scale 1. Only a change of the
+setting touches the fixed layout, so that of WKPageSetUseFixedLayout
+stays.
+
+The fixed layout path needed three more things to follow the pages:
+
+- WebCore reports the viewport of a document when it parses a viewport
+  meta tag, but not the default viewport of a document without one,
+  which then kept the width of the last page. Apply the viewport of
+  each document that the main frame commits, also when it comes back
+  from the back/forward cache.
+- A new size of the view changes the width that the tag asks for, and
+  the scale that fits it: apply the viewport again.
+- A page made with the setting on turns the fixed layout on as its
+  preferences are read, before it has a view, so the UI process does not
+  hear of it, and the constructor then turned it off again with the
+  fixed layout of the creation parameters. Keep it on.
+
+The scale is now the initial scale that the viewport resolves to: the
+one that fits the layout width in the view, as before, unless the page
+asks for another one with initial-scale.
+
+* Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml:
+* Source/WebKit/UIProcess/API/glib/WebKitSettings.cpp:
+(webKitSettingsSetProperty):
+(webKitSettingsGetProperty):
+(webkit_settings_class_init):
+(webkit_settings_get_enable_meta_viewport):
+(webkit_settings_set_enable_meta_viewport):
+* Source/WebKit/UIProcess/API/glib/WebKitSettings.h.in:
+* Source/WebKit/WebProcess/WebPage/WebPage.cpp:
+(WebKit::WebPage::WebPage):
+(WebKit::WebPage::setSize):
+(WebKit::WebPage::viewportPropertiesDidChange):
+(WebKit::WebPage::applyMetaViewport):
+(WebKit::WebPage::updatePreferences):
+(WebKit::WebPage::didCommitLoad):
+* Source/WebKit/WebProcess/WebPage/WebPage.h:
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitSettings.cpp:
+(testWebKitSettings):
+---
+ .../Preferences/UnifiedWebPreferences.yaml    |  6 ++
+ .../UIProcess/API/glib/WebKitSettings.cpp     | 63 +++++++++++++++++++
+ .../UIProcess/API/glib/WebKitSettings.h.in    |  7 +++
+ Source/WebKit/WebProcess/WebPage/WebPage.cpp  | 43 ++++++++++++-
+ Source/WebKit/WebProcess/WebPage/WebPage.h    |  3 +
+ .../WKWebView/glib/TestWebKitSettings.cpp     |  5 ++
+ 6 files changed, 126 insertions(+), 1 deletion(-)
+
+diff --git a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+index 5743418f012..20cba571598 100644
+--- a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
++++ b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+@@ -4658,6 +4658,12 @@ MediaVideoCodecIDsDecodedInContentProcess:
+   excludeFrom: [ WebKitLegacy, WebCore ]
+   defaultValue: '"vp08,vp09,av01"_str'
+ 
++MetaViewportEnabled:
++  type: bool
++  status: embedder
++  excludeFrom: [ WebKitLegacy, WebCore ]
++  defaultValue: false
++
+ MetaViewportInteractiveWidgetEnabled:
+   type: bool
+   status: stable
+diff --git a/Source/WebKit/UIProcess/API/glib/WebKitSettings.cpp b/Source/WebKit/UIProcess/API/glib/WebKitSettings.cpp
+index fb871fa54f7..6f01eba21d5 100644
+--- a/Source/WebKit/UIProcess/API/glib/WebKitSettings.cpp
++++ b/Source/WebKit/UIProcess/API/glib/WebKitSettings.cpp
+@@ -195,6 +195,7 @@ enum {
+     PROP_WEBRTC_UDP_PORTS_RANGE,
+     PROP_SHOW_ON_SCREEN_KEYBOARD_ON_VIEW_FOCUS,
+     PROP_ENABLE_LOGIN_FORM_AUTOFILL,
++    PROP_ENABLE_META_VIEWPORT,
+     N_PROPERTIES,
+ };
+ 
+@@ -389,6 +390,9 @@ ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+     case PROP_ENABLE_LOGIN_FORM_AUTOFILL:
+         webkit_settings_set_enable_login_form_autofill(settings, g_value_get_boolean(value));
+         break;
++    case PROP_ENABLE_META_VIEWPORT:
++        webkit_settings_set_enable_meta_viewport(settings, g_value_get_boolean(value));
++        break;
+     case PROP_ENABLE_MEDIASOURCE:
+         webkit_settings_set_enable_mediasource(settings, g_value_get_boolean(value));
+         break;
+@@ -612,6 +616,9 @@ ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+     case PROP_ENABLE_LOGIN_FORM_AUTOFILL:
+         g_value_set_boolean(value, webkit_settings_get_enable_login_form_autofill(settings));
+         break;
++    case PROP_ENABLE_META_VIEWPORT:
++        g_value_set_boolean(value, webkit_settings_get_enable_meta_viewport(settings));
++        break;
+     case PROP_ENABLE_MEDIASOURCE:
+         g_value_set_boolean(value, webkit_settings_get_enable_mediasource(settings));
+         break;
+@@ -1787,6 +1794,24 @@ static void webkit_settings_class_init(WebKitSettingsClass* klass)
+             FALSE,
+             readWriteConstructParamFlags);
+ 
++    /**
++     * WebKitSettings:enable-meta-viewport:
++     *
++     * Whether pages are laid out at the width that their viewport meta tag asks for, and scaled to fit the
++     * view, as mobile browsers do: a page that asks for the width of the device (`width=device-width`) is
++     * laid out at the width of the view, one that asks for a width in pixels at that width, and one without
++     * the tag at the width of a desktop page, 980 pixels. The initial scale of the tag is honored too.
++     * While it is disabled, every page is laid out at the width of the view, and the tag is ignored.
++     *
++     * Since: 2.56
++     */
++    sObjProperties[PROP_ENABLE_META_VIEWPORT] =
++        g_param_spec_boolean(
++            "enable-meta-viewport",
++            nullptr, nullptr,
++            FALSE,
++            readWriteConstructParamFlags);
++
+     g_object_class_install_properties(gObjectClass, N_PROPERTIES, sObjProperties.data());
+ }
+ 
+@@ -4611,3 +4636,41 @@ void webkit_settings_set_enable_login_form_autofill(WebKitSettings* settings, gb
+     priv->preferences->setLoginFormAutofillEnabled(enabled);
+     g_object_notify_by_pspec(G_OBJECT(settings), sObjProperties[PROP_ENABLE_LOGIN_FORM_AUTOFILL]);
+ }
++
++/**
++ * webkit_settings_get_enable_meta_viewport:
++ * @settings: a #WebKitSettings
++ *
++ * Get the #WebKitSettings:enable-meta-viewport property.
++ *
++ * Returns: %TRUE if pages are laid out at the width that their viewport meta tag asks for, or %FALSE otherwise
++ *
++ * Since: 2.56
++ */
++gboolean webkit_settings_get_enable_meta_viewport(WebKitSettings* settings)
++{
++    g_return_val_if_fail(WEBKIT_IS_SETTINGS(settings), FALSE);
++
++    return settings->priv->preferences->metaViewportEnabled();
++}
++
++/**
++ * webkit_settings_set_enable_meta_viewport:
++ * @settings: a #WebKitSettings
++ * @enabled: Value to be set
++ *
++ * Set the #WebKitSettings:enable-meta-viewport property.
++ *
++ * Since: 2.56
++ */
++void webkit_settings_set_enable_meta_viewport(WebKitSettings* settings, gboolean enabled)
++{
++    g_return_if_fail(WEBKIT_IS_SETTINGS(settings));
++
++    WebKitSettingsPrivate* priv = settings->priv;
++    if (priv->preferences->metaViewportEnabled() == static_cast<bool>(enabled))
++        return;
++
++    priv->preferences->setMetaViewportEnabled(enabled);
++    g_object_notify_by_pspec(G_OBJECT(settings), sObjProperties[PROP_ENABLE_META_VIEWPORT]);
++}
+diff --git a/Source/WebKit/UIProcess/API/glib/WebKitSettings.h.in b/Source/WebKit/UIProcess/API/glib/WebKitSettings.h.in
+index e7a14013bc8..113b0764efc 100644
+--- a/Source/WebKit/UIProcess/API/glib/WebKitSettings.h.in
++++ b/Source/WebKit/UIProcess/API/glib/WebKitSettings.h.in
+@@ -463,6 +463,13 @@ WEBKIT_API void
+ webkit_settings_set_enable_login_form_autofill                 (WebKitSettings *settings,
+                                                                 gboolean        enabled);
+ 
++WEBKIT_API gboolean
++webkit_settings_get_enable_meta_viewport                       (WebKitSettings *settings);
++
++WEBKIT_API void
++webkit_settings_set_enable_meta_viewport                       (WebKitSettings *settings,
++                                                                gboolean        enabled);
++
+ WEBKIT_API gboolean
+ webkit_settings_get_enable_mediasource                         (WebKitSettings *settings);
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.cpp b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+index 4552d0a7207..6b5c8fd7d1d 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.cpp
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+@@ -1156,7 +1156,13 @@ WebPage::WebPage(PageIdentifier pageID, WebPageCreationParameters&& parameters)
+ 
+     platformInitialize(parameters);
+ 
++#if PLATFORM(GTK) || PLATFORM(WPE)
++    // The preferences of a page made with the viewport meta tag setting on turned the fixed layout on already. The UI
++    // process did not hear of it, as the page had no view yet: keep it.
++    setUseFixedLayout(parameters.useFixedLayout || m_metaViewportEnabled);
++#else
+     setUseFixedLayout(parameters.useFixedLayout);
++#endif
+ 
+     setDefaultUnobscuredSize(parameters.defaultUnobscuredSize);
+     setMinimumUnobscuredSize(parameters.minimumUnobscuredSize);
+@@ -3283,6 +3289,12 @@ void WebPage::setSize(const WebCore::IntSize& viewSize)
+     view->resize(viewSize);
+     protect(drawingArea())->setNeedsDisplay();
+ 
++#if PLATFORM(GTK) || PLATFORM(WPE)
++    // The width that the viewport meta tag asks for, and the scale that fits it, depend on the size of the view.
++    if (m_metaViewportEnabled)
++        applyMetaViewport();
++#endif
++
+ #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
+     cacheAXSize(m_viewSize);
+ #endif
+@@ -3737,13 +3749,23 @@ void WebPage::viewportPropertiesDidChange(const ViewportArguments& viewportArgum
+         int minimumLayoutFallbackWidth = std::max<int>(settings.layoutFallbackWidth(), m_viewSize.width());
+         ViewportAttributes attr = computeViewportAttributes(viewportArguments, minimumLayoutFallbackWidth, deviceWidth, deviceHeight, 1, m_viewSize);
+         setFixedLayoutSize(roundedIntSize(attr.layoutSize));
+-        scaleView(deviceWidth / attr.layoutSize.width());
++        // The scale that fits the layout width in the view, unless the page asks for another one (initial-scale).
++        scaleView(attr.initialScale);
+     }
+ #else
+     UNUSED_PARAM(viewportArguments);
+ #endif
+ }
+ 
++#if PLATFORM(GTK) || PLATFORM(WPE)
++void WebPage::applyMetaViewport()
++{
++    RefPtr localMainFrame = this->localMainFrame();
++    if (RefPtr document = localMainFrame ? localMainFrame->document() : nullptr)
++        viewportPropertiesDidChange(document->viewportArguments());
++}
++#endif
++
+ #if !PLATFORM(IOS_FAMILY)
+ 
+ FloatSize WebPage::screenSizeForFingerprintingProtections(const LocalFrame& frame, FloatSize defaultSize) const
+@@ -5977,6 +5999,17 @@ void WebPage::updatePreferences(const WebPreferencesStore& store)
+         // turns off.
+         sendFocusedLoginForm(loginFormAutofillEnabled ? m_focusedElement.get() : nullptr);
+     }
++
++    // Only when it changes, so that the fixed layout that an embedder asks for with WKPageSetUseFixedLayout() stays.
++    bool metaViewportEnabled = store.getBoolValueForKey(WebPreferencesKey::metaViewportEnabledKey());
++    if (m_metaViewportEnabled != metaViewportEnabled) {
++        m_metaViewportEnabled = metaViewportEnabled;
++        setUseFixedLayout(metaViewportEnabled);
++        if (metaViewportEnabled)
++            applyMetaViewport();
++        else
++            scaleView(1);
++    }
+ #endif
+ 
+     bool isAppNapEnabled = store.getBoolValueForKey(WebPreferencesKey::pageVisibilityBasedProcessSuppressionEnabledKey());
+@@ -9154,6 +9187,14 @@ void WebPage::didCommitLoad(WebFrame* frame)
+             scalePage(1, IntPoint());
+     }
+ 
++#if PLATFORM(GTK) || PLATFORM(WPE)
++    // WebCore reports the viewport of a document when it parses a viewport meta tag, but not the default one of a
++    // document without a tag, which would keep the width of the last page. Apply the viewport of each new document
++    // of the main frame, and of each one restored from the back/forward cache.
++    if (frame->isMainFrame() && m_metaViewportEnabled)
++        applyMetaViewport();
++#endif
++
+     // This timer can race with loading and clobber the scroll position saved on the current history item.
+     m_pageScrolledHysteresis.cancel();
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.h b/Source/WebKit/WebProcess/WebPage/WebPage.h
+index b03bf25396a..48f3a5cf27f 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.h
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.h
+@@ -2797,6 +2797,7 @@ private:
+     std::optional<LoginForm> loginFormForInput(WebCore::HTMLInputElement&, bool inputHasFocus);
+     void sendFocusedLoginForm(WebCore::Element*);
+     void updateFocusedLoginForm();
++    void applyMetaViewport();
+     void refreshFocusedLoginForm();
+     void autofillLoginForm(const WebCore::ElementContext& focusedField, const Vector<std::pair<WebCore::ElementContext, String>>& values);
+ #endif
+@@ -3575,6 +3576,8 @@ private:
+     WeakPtr<WebCore::Element, WebCore::WeakPtrImplWithEventTargetData> m_focusedElementBeforePageBlur;
+     // Whether the UI process gets the login forms of the page, which the embedder asks for.
+     bool m_loginFormAutofillEnabled { false };
++    // Whether the main frame is laid out at the width that the viewport meta tag of its document asks for.
++    bool m_metaViewportEnabled { false };
+     // The login form of the focused field, as the UI process last got it, and that field.
+     std::optional<LoginForm> m_focusedLoginForm;
+     WeakPtr<WebCore::HTMLInputElement, WebCore::WeakPtrImplWithEventTargetData> m_focusedLoginFormInput;
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitSettings.cpp b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitSettings.cpp
+index 64ff8652cb3..42f1c725ad0 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitSettings.cpp
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitSettings.cpp
+@@ -422,6 +422,11 @@ ALLOW_DEPRECATED_DECLARATIONS_END
+     webkit_settings_set_show_on_screen_keyboard_on_view_focus(settings, TRUE);
+     g_assert_true(webkit_settings_get_show_on_screen_keyboard_on_view_focus(settings));
+ 
++    // The viewport meta tag is ignored by default.
++    g_assert_false(webkit_settings_get_enable_meta_viewport(settings));
++    webkit_settings_set_enable_meta_viewport(settings, TRUE);
++    g_assert_true(webkit_settings_get_enable_meta_viewport(settings));
++
+ #if ENABLE(WEB_RTC)
+     g_assert_cmpstr("", ==, webkit_settings_get_webrtc_udp_ports_range(settings));
+     webkit_settings_set_webrtc_udp_ports_range(settings, "20000:30000");
+-- 
+2.53.0
+

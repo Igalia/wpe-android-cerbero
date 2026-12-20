@@ -93,6 +93,7 @@ class Recipe(recipe.Recipe):
         'wpewebkit/0010-GLib-Add-API-to-run-scripts-without-a-user-gesture.patch',
         'wpewebkit/0011-GTK-WPE-Forget-the-focused-element-of-a-page-when-it.patch',
         'wpewebkit/0012-GTK-WPE-Tell-the-system-how-long-compositor-frames-t.patch',
+        'wpewebkit/0013-GTK-WPE-Add-a-setting-to-honor-the-viewport-meta-tag.patch',
     ]
 
     files_libs = [
