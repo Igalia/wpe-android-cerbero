@@ -1,0 +1,405 @@
+From cb162053f8c827f9fda9ca1e4d865c937fea37f7 Mon Sep 17 00:00:00 2001
+From: "Juan J. Sanchez" <jjsanchez@igalia.com>
+Date: Mon, 21 Dec 2026 19:31:39 +0100
+Subject: [PATCH] [WPE] Follow changes of the refresh rate of a screen Need the
+ bug URL (OOPS!).
+
+Reviewed by NOBODY (OOPS!).
+
+Before this change, the display link of a screen on the GLib ports took
+the refresh rate of the screen once, when it was made, and pages kept
+that nominal rate from then on. A WPE platform whose screens switch
+between rates, as phones do between 60 Hz and 120 Hz, set each new rate
+on the screen, and WebKit did not follow it. Pages update near 60 frames
+per second by default, counting vblanks at the nominal rate of the
+display link, so requestAnimationFrame ran at 30 frames per second when
+a display link made at 120 Hz got vblanks at 60 Hz, and at 120 when one
+made at 60 Hz got them at 120 Hz.
+
+With this change, each WPE screen tells the process pools when its
+refresh rate changes. The display link of that display reads the rate
+again from its vblank monitor, as the one of Mac reads it from the
+system, and when its nominal rate changes, the pages on that display
+get it through the path that Mac uses, which moves out of the Cocoa
+files.
+
+No new tests: the screens of the mock platform of the API tests provide
+no sync observer of their own, so a test cannot drive vblanks at a
+chosen rate.
+
+* Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm:
+(WebKit::WebProcessPool::displayNominalFramesPerSecondDidChange): Deleted.
+* Source/WebKit/UIProcess/DisplayLink.h:
+* Source/WebKit/UIProcess/DrawingAreaProxy.h:
+* Source/WebKit/UIProcess/WebPageProxy.cpp:
+* Source/WebKit/UIProcess/WebPageProxy.h:
+* Source/WebKit/UIProcess/WebProcessPool.cpp:
+(WebKit::WebProcessPool::displayNominalFramesPerSecondDidChange):
+* Source/WebKit/UIProcess/WebProcessPool.h:
+* Source/WebKit/UIProcess/glib/DisplayLinkGLib.cpp:
+(WebKit::DisplayLink::platformInitialize):
+(WebKit::DisplayLink::displayPropertiesChanged):
+(WebKit::DisplayLink::updateNominalFramesPerSecond):
+* Source/WebKit/UIProcess/glib/DisplayVBlankMonitor.h:
+(WebKit::DisplayVBlankMonitor::updateRefreshRate):
+* Source/WebKit/UIProcess/glib/WebProcessPoolGLib.cpp:
+(WebKit::WebProcessPool::displayPropertiesChanged):
+* Source/WebKit/UIProcess/wpe/DisplayVBlankMonitorWPE.cpp:
+(WebKit::DisplayVBlankMonitorWPE::create):
+(WebKit::DisplayVBlankMonitorWPE::DisplayVBlankMonitorWPE):
+(WebKit::DisplayVBlankMonitorWPE::updateRefreshRate):
+* Source/WebKit/UIProcess/wpe/DisplayVBlankMonitorWPE.h:
+* Source/WebKit/UIProcess/wpe/ScreenManagerWPE.cpp:
+(WebKit::Screen::Screen):
+(WebKit::Screen::~Screen):
+---
+ .../UIProcess/Cocoa/WebProcessPoolCocoa.mm    | 10 --------
+ Source/WebKit/UIProcess/DisplayLink.h         |  9 +++++--
+ Source/WebKit/UIProcess/DrawingAreaProxy.h    |  2 +-
+ Source/WebKit/UIProcess/WebPageProxy.cpp      |  2 +-
+ Source/WebKit/UIProcess/WebPageProxy.h        |  2 +-
+ Source/WebKit/UIProcess/WebProcessPool.cpp    | 12 ++++++++++
+ Source/WebKit/UIProcess/WebProcessPool.h      |  8 ++++++-
+ .../WebKit/UIProcess/glib/DisplayLinkGLib.cpp | 24 +++++++++++++++++++
+ .../UIProcess/glib/DisplayVBlankMonitor.h     |  2 ++
+ .../UIProcess/glib/WebProcessPoolGLib.cpp     |  8 +++++++
+ .../UIProcess/wpe/DisplayVBlankMonitorWPE.cpp | 18 +++++++++++---
+ .../UIProcess/wpe/DisplayVBlankMonitorWPE.h   |  7 +++++-
+ .../WebKit/UIProcess/wpe/ScreenManagerWPE.cpp | 11 ++++++++-
+ 13 files changed, 94 insertions(+), 21 deletions(-)
+
+diff --git a/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm b/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
+index f1dbda97e3..675af7e100 100644
+--- a/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
++++ b/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
+@@ -1640,16 +1640,6 @@ void WebProcessPool::setDisplayNominalFramesPerSecondForTesting(WebCore::Platfor
+         displayNominalFramesPerSecondDidChange(displayID);
+ }
+ 
+-void WebProcessPool::displayNominalFramesPerSecondDidChange(WebCore::PlatformDisplayID displayID)
+-{
+-    for (Ref process : borrow(m_processes)) {
+-        for (Ref page : process->mainPages()) {
+-            if (page->displayID() == displayID)
+-                page->displayNominalFramesPerSecondDidChange();
+-        }
+-    }
+-}
+-
+ static void displayReconfigurationCallBack(CGDirectDisplayID displayID, CGDisplayChangeSummaryFlags flags, void *userInfo)
+ {
+     RunLoop::mainSingleton().dispatch([displayID, flags]() {
+diff --git a/Source/WebKit/UIProcess/DisplayLink.h b/Source/WebKit/UIProcess/DisplayLink.h
+index b6c2b397eb..7ae5753c89 100644
+--- a/Source/WebKit/UIProcess/DisplayLink.h
++++ b/Source/WebKit/UIProcess/DisplayLink.h
+@@ -43,6 +43,7 @@
+ 
+ #if PLATFORM(GTK) || PLATFORM(WPE)
+ #include "DisplayVBlankMonitor.h"
++#include <atomic>
+ #endif
+ 
+ #if USE(WPE_BACKEND_PLAYSTATION)
+@@ -71,8 +72,8 @@ public:
+     WebCore::PlatformDisplayID displayID() const { return m_displayID; }
+     WebCore::FramesPerSecond nominalFramesPerSecond() const { return m_displayNominalFramesPerSecond; }
+ 
+-#if PLATFORM(MAC)
+     bool displayPropertiesChanged();
++#if PLATFORM(MAC)
+     bool setNominalFramesPerSecondForTesting(WebCore::FramesPerSecond);
+ #endif
+ 
+@@ -96,6 +97,9 @@ private:
+     static CVReturn displayLinkCallback(CVDisplayLinkRef, const CVTimeStamp*, const CVTimeStamp*, CVOptionFlags, CVOptionFlags*, void* data);
+     static WebCore::FramesPerSecond nominalFramesPerSecondFromDisplayLink(CVDisplayLinkRef);
+     bool setNominalFramesPerSecond(WebCore::FramesPerSecond);
++#endif
++#if PLATFORM(GTK) || PLATFORM(WPE)
++    void updateNominalFramesPerSecond();
+ #endif
+     void notifyObserversDisplayDidRefresh();
+ 
+@@ -122,7 +126,8 @@ private:
+ #endif
+ #if PLATFORM(GTK) || PLATFORM(WPE)
+     const std::unique_ptr<DisplayVBlankMonitor> m_vblankMonitor;
+-    unsigned m_fpsThrottleRatio { 1 };
++    // Read by the vblank handler, which runs on the thread of the monitor.
++    std::atomic<unsigned> m_fpsThrottleRatio { 1 };
+     unsigned m_fpsThrottleCallCounter { 0 };
+ #endif
+ #if USE(WPE_BACKEND_PLAYSTATION)
+diff --git a/Source/WebKit/UIProcess/DrawingAreaProxy.h b/Source/WebKit/UIProcess/DrawingAreaProxy.h
+index ae5a4c66b4..f0f1b4df08 100644
+--- a/Source/WebKit/UIProcess/DrawingAreaProxy.h
++++ b/Source/WebKit/UIProcess/DrawingAreaProxy.h
+@@ -86,7 +86,7 @@ public:
+     virtual void deviceScaleFactorDidChange(CompletionHandler<void()>&&) = 0;
+     virtual void colorSpaceDidChange() { }
+     virtual void windowScreenDidChange(WebCore::PlatformDisplayID) { }
+-#if PLATFORM(MAC)
++#if HAVE(DISPLAY_LINK)
+     virtual void displayNominalFramesPerSecondDidChange() { }
+ #endif
+     virtual std::optional<WebCore::FramesPerSecond> displayNominalFramesPerSecond() { return std::nullopt; }
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index e05f5caac7..aa0d7b6ec2 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -8593,7 +8593,7 @@ void WebPageProxy::windowScreenDidChange(PlatformDisplayID displayID)
+ #endif
+ }
+ 
+-#if PLATFORM(MAC)
++#if HAVE(DISPLAY_LINK)
+ void WebPageProxy::displayNominalFramesPerSecondDidChange()
+ {
+     if (RefPtr drawingArea = m_drawingArea)
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.h b/Source/WebKit/UIProcess/WebPageProxy.h
+index 817beecb18..aff10709d2 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.h
++++ b/Source/WebKit/UIProcess/WebPageProxy.h
+@@ -1807,7 +1807,7 @@ public:
+ #endif
+ 
+     void windowScreenDidChange(WebCore::PlatformDisplayID);
+-#if PLATFORM(MAC)
++#if HAVE(DISPLAY_LINK)
+     void displayNominalFramesPerSecondDidChange();
+ #endif
+     std::optional<WebCore::PlatformDisplayID> displayID() const { return m_displayID; }
+diff --git a/Source/WebKit/UIProcess/WebProcessPool.cpp b/Source/WebKit/UIProcess/WebProcessPool.cpp
+index 6f4a40bade..ebdedadecd 100644
+--- a/Source/WebKit/UIProcess/WebProcessPool.cpp
++++ b/Source/WebKit/UIProcess/WebProcessPool.cpp
+@@ -974,6 +974,18 @@ void WebProcessPool::registerHighDynamicRangeChangeCallback()
+ }
+ #endif
+ 
++#if HAVE(DISPLAY_LINK)
++void WebProcessPool::displayNominalFramesPerSecondDidChange(WebCore::PlatformDisplayID displayID)
++{
++    for (Ref process : borrow(m_processes)) {
++        for (Ref page : process->mainPages()) {
++            if (page->displayID() == displayID)
++                page->displayNominalFramesPerSecondDidChange();
++        }
++    }
++}
++#endif
++
+ WebProcessDataStoreParameters WebProcessPool::webProcessDataStoreParameters(WebProcessProxy& process, WebsiteDataStore& websiteDataStore)
+ {
+     auto& resolvedDirectories = websiteDataStore.resolvedDirectories();
+diff --git a/Source/WebKit/UIProcess/WebProcessPool.h b/Source/WebKit/UIProcess/WebProcessPool.h
+index 16dea50af3..c82895c7b7 100644
+--- a/Source/WebKit/UIProcess/WebProcessPool.h
++++ b/Source/WebKit/UIProcess/WebProcessPool.h
+@@ -263,6 +263,10 @@ public:
+     void screenPropertiesChanged();
+ #endif
+ 
++#if PLATFORM(GTK) || PLATFORM(WPE)
++    void displayPropertiesChanged(WebCore::PlatformDisplayID);
++#endif
++
+ #if PLATFORM(MAC)
+     const WebCore::ScreenProperties& cachedScreenProperties() LIFETIME_BOUND;
+     void displayPropertiesChanged(WebCore::PlatformDisplayID, CGDisplayChangeSummaryFlags);
+@@ -786,9 +790,11 @@ private:
+     static void registerDisplayConfigurationCallback();
+     static void registerHighDynamicRangeChangeCallback();
+ 
+-#if PLATFORM(MAC)
++#if HAVE(DISPLAY_LINK)
+     void displayNominalFramesPerSecondDidChange(WebCore::PlatformDisplayID);
++#endif
+ 
++#if PLATFORM(MAC)
+     // PAL::SystemSleepListener
+     void systemWillSleep() final;
+     void systemDidWake() final;
+diff --git a/Source/WebKit/UIProcess/glib/DisplayLinkGLib.cpp b/Source/WebKit/UIProcess/glib/DisplayLinkGLib.cpp
+index b390888249..ba46bee3ee 100644
+--- a/Source/WebKit/UIProcess/glib/DisplayLinkGLib.cpp
++++ b/Source/WebKit/UIProcess/glib/DisplayLinkGLib.cpp
+@@ -26,6 +26,7 @@
+ #include "config.h"
+ #include "DisplayLink.h"
+ #include "Logging.h"
++#include <wtf/RunLoop.h>
+ #include <wtf/text/StringToIntegerConversion.h>
+ 
+ namespace WebKit {
+@@ -44,6 +45,29 @@ void DisplayLink::platformInitialize()
+         }
+     });
+ 
++    updateNominalFramesPerSecond();
++}
++
++bool DisplayLink::displayPropertiesChanged()
++{
++    ASSERT(RunLoop::isMain());
++
++    if (!m_vblankMonitor->updateRefreshRate())
++        return false;
++
++    Locker locker { m_clientsLock };
++    auto previousFramesPerSecond = m_displayNominalFramesPerSecond;
++    updateNominalFramesPerSecond();
++    if (m_displayNominalFramesPerSecond == previousFramesPerSecond)
++        return false;
++
++    RELEASE_LOG(DisplayLink, "DisplayLink %p for display %u: nominal refresh rate changed from %u to %u fps", this, m_displayID, previousFramesPerSecond, m_displayNominalFramesPerSecond);
++    m_currentUpdate = { 0, m_displayNominalFramesPerSecond };
++    return true;
++}
++
++void DisplayLink::updateNominalFramesPerSecond()
++{
+     unsigned refreshRate = m_vblankMonitor->refreshRate();
+     m_displayNominalFramesPerSecond = refreshRate;
+     if (const char* envString = getenv("WEBKIT_DISPLAY_REFRESH_THROTTLE_FPS")) {
+diff --git a/Source/WebKit/UIProcess/glib/DisplayVBlankMonitor.h b/Source/WebKit/UIProcess/glib/DisplayVBlankMonitor.h
+index 2914735cfe..d9ce11cf07 100644
+--- a/Source/WebKit/UIProcess/glib/DisplayVBlankMonitor.h
++++ b/Source/WebKit/UIProcess/glib/DisplayVBlankMonitor.h
+@@ -48,6 +48,8 @@ public:
+     virtual Type type() const = 0;
+ 
+     unsigned refreshRate() const { return m_refreshRate; }
++    // Reads the refresh rate of the display again, for a monitor that follows the display. Returns whether it changed.
++    virtual bool updateRefreshRate() { return false; }
+ 
+     virtual void start() = 0;
+     virtual void stop() = 0;
+diff --git a/Source/WebKit/UIProcess/glib/WebProcessPoolGLib.cpp b/Source/WebKit/UIProcess/glib/WebProcessPoolGLib.cpp
+index 32a8bb0d9d..8192dc5bc8 100644
+--- a/Source/WebKit/UIProcess/glib/WebProcessPoolGLib.cpp
++++ b/Source/WebKit/UIProcess/glib/WebProcessPoolGLib.cpp
+@@ -404,4 +404,12 @@ const String& WebProcessPool::generateNextAccessibilityBusName()
+ 
+ #endif
+ 
++void WebProcessPool::displayPropertiesChanged(PlatformDisplayID displayID)
++{
++    // A display that no page asked about has no display link yet.
++    auto* displayLink = displayLinks().existingDisplayLinkForDisplay(displayID);
++    if (displayLink && displayLink->displayPropertiesChanged())
++        displayNominalFramesPerSecondDidChange(displayID);
++}
++
+ } // namespace WebKit
+diff --git a/Source/WebKit/UIProcess/wpe/DisplayVBlankMonitorWPE.cpp b/Source/WebKit/UIProcess/wpe/DisplayVBlankMonitorWPE.cpp
+index c065af9707..a11e1e39fc 100644
+--- a/Source/WebKit/UIProcess/wpe/DisplayVBlankMonitorWPE.cpp
++++ b/Source/WebKit/UIProcess/wpe/DisplayVBlankMonitorWPE.cpp
+@@ -47,11 +47,12 @@ std::unique_ptr<DisplayVBlankMonitor> DisplayVBlankMonitorWPE::create(PlatformDi
+         return nullptr;
+     }
+ 
+-    return makeUnique<DisplayVBlankMonitorWPE>(screen->refreshRate(), WTF::move(observer));
++    return makeUnique<DisplayVBlankMonitorWPE>(screen.releaseNonNull(), WTF::move(observer));
+ }
+ 
+-DisplayVBlankMonitorWPE::DisplayVBlankMonitorWPE(unsigned refreshRate, GRefPtr<WPEScreenSyncObserver>&& observer)
+-    : DisplayVBlankMonitor(refreshRate)
++DisplayVBlankMonitorWPE::DisplayVBlankMonitorWPE(Ref<Screen>&& screen, GRefPtr<WPEScreenSyncObserver>&& observer)
++    : DisplayVBlankMonitor(screen->refreshRate())
++    , m_screen(WTF::move(screen))
+     , m_observer(WTF::move(observer))
+ {
+ }
+@@ -126,6 +127,17 @@ bool DisplayVBlankMonitorWPE::isActive()
+     return m_observer && m_callbackID;
+ }
+ 
++bool DisplayVBlankMonitorWPE::updateRefreshRate()
++{
++    // A rate under 1 Hz would leave the display link with no nominal rate, so the last one is kept.
++    unsigned refreshRate = m_screen->refreshRate();
++    if (!refreshRate || refreshRate == m_refreshRate)
++        return false;
++
++    m_refreshRate = refreshRate;
++    return true;
++}
++
+ } // namespace WebKit
+ 
+ #endif // ENABLE(WPE_PLATFORM)
+diff --git a/Source/WebKit/UIProcess/wpe/DisplayVBlankMonitorWPE.h b/Source/WebKit/UIProcess/wpe/DisplayVBlankMonitorWPE.h
+index 01419ab26b..b53b78919e 100644
+--- a/Source/WebKit/UIProcess/wpe/DisplayVBlankMonitorWPE.h
++++ b/Source/WebKit/UIProcess/wpe/DisplayVBlankMonitorWPE.h
+@@ -28,16 +28,19 @@
+ #if ENABLE(WPE_PLATFORM)
+ #include "DisplayVBlankMonitor.h"
+ #include <wtf/Lock.h>
++#include <wtf/Ref.h>
+ #include <wtf/glib/GRefPtr.h>
+ 
+ typedef struct _WPEScreenSyncObserver WPEScreenSyncObserver;
+ 
+ namespace WebKit {
+ 
++class Screen;
++
+ class DisplayVBlankMonitorWPE final : public DisplayVBlankMonitor {
+ public:
+     static std::unique_ptr<DisplayVBlankMonitor> create(PlatformDisplayID);
+-    DisplayVBlankMonitorWPE(unsigned, GRefPtr<WPEScreenSyncObserver>&&);
++    DisplayVBlankMonitorWPE(Ref<Screen>&&, GRefPtr<WPEScreenSyncObserver>&&);
+     virtual ~DisplayVBlankMonitorWPE();
+ 
+     WPEScreenSyncObserver* observer() const;
+@@ -49,10 +52,12 @@ private:
+     void stop() final;
+     bool isActive() final;
+     void invalidate() final;
++    bool updateRefreshRate() final;
+ 
+     void addCallbackIfNeeded() WTF_REQUIRES_LOCK(m_lock);
+     void removeCallbackIfNeeded() WTF_REQUIRES_LOCK(m_lock);
+ 
++    const Ref<Screen> m_screen;
+     mutable Lock m_lock;
+     GRefPtr<WPEScreenSyncObserver> m_observer WTF_GUARDED_BY_LOCK(m_lock);
+     unsigned m_callbackID { 0 };
+diff --git a/Source/WebKit/UIProcess/wpe/ScreenManagerWPE.cpp b/Source/WebKit/UIProcess/wpe/ScreenManagerWPE.cpp
+index f5143d7e39..3c35b58d46 100644
+--- a/Source/WebKit/UIProcess/wpe/ScreenManagerWPE.cpp
++++ b/Source/WebKit/UIProcess/wpe/ScreenManagerWPE.cpp
+@@ -28,6 +28,7 @@
+ 
+ #if PLATFORM(WPE) && ENABLE(WPE_PLATFORM)
+ #include "WPEUtilities.h"
++#include "WebProcessPool.h"
+ #include <WebCore/AnimationFrameRate.h>
+ #include <wpe/wpe-platform.h>
+ 
+@@ -38,9 +39,17 @@ Screen::Screen(GRefPtr<PlatformScreen>&& platformScreen)
+     : m_screen(WTF::move(platformScreen))
+     , m_id(wpe_screen_get_id(m_screen.get()))
+ {
++    // The refresh rate of a screen can change while pages show on it, as on displays that switch between rates.
++    g_signal_connect(m_screen.get(), "notify::refresh-rate", G_CALLBACK(+[](WPEScreen*, GParamSpec*, Screen* screen) {
++        for (auto& pool : WebProcessPool::allProcessPools())
++            pool->displayPropertiesChanged(screen->id());
++    }), this);
+ }
+ 
+-Screen::~Screen() = default;
++Screen::~Screen()
++{
++    g_signal_handlers_disconnect_by_data(m_screen.get(), this);
++}
+ 
+ FloatRect Screen::rect() const
+ {
+-- 
+2.53.0
+
