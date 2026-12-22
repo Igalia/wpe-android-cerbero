@@ -1,4 +1,4 @@
-From f894e4cd267e153ef2ce4187228442a8e8f8d52d Mon Sep 17 00:00:00 2001
+From 9a86beb63de9b901da1ba32623c2a28c133a793b Mon Sep 17 00:00:00 2001
 From: "Alejandro G. Castro" <alex@igalia.com>
 Date: Thu, 19 Nov 2026 15:25:45 +0100
 Subject: [PATCH] [WPE] media/video-seek-pause.html is slightly flaky
@@ -36,14 +36,14 @@ Covered by media/video-seek-pause.html, no longer flaky.
  3 files changed, 16 insertions(+), 2 deletions(-)
 
 diff --git a/LayoutTests/platform/glib/TestExpectations b/LayoutTests/platform/glib/TestExpectations
-index 569768c1dc5f..fd97275cd7ed 100644
+index 5178d40e186d..3187a4ae8690 100644
 --- a/LayoutTests/platform/glib/TestExpectations
 +++ b/LayoutTests/platform/glib/TestExpectations
-@@ -5203,7 +5203,6 @@ webkit.org/b/225407 imported/w3c/web-platform-tests/css/css-animations/nested-sc
+@@ -5130,7 +5130,6 @@ webkit.org/b/225407 imported/w3c/web-platform-tests/css/css-animations/nested-sc
  webkit.org/b/315615 media/media-vp8-hiddenframes.html [ ImageOnlyFailure Pass ]
  webkit.org/b/315615 media/media-vp8-hiddenframes-decoder-in-content-process.html [ ImageOnlyFailure Pass ]
  webkit.org/b/323781 webrtc/concurrentVideoPlayback2.html [ Failure Pass Timeout ]
--webkit.org/b/318887 [ Release ] media/video-seek-pause.html [ Pass Failure ]
+-webkit.org/b/318887 media/video-seek-pause.html [ Pass Failure ]
  webkit.org/b/313034 [ Release ] http/tests/resourceLoadStatistics/user-interaction-reported-after-website-data-removal.html [ Pass Failure ]
  webkit.org/b/305514 imported/w3c/web-platform-tests/fullscreen/rendering/fullscreen-root-block-scroll.html [ Failure Pass ]
  webkit.org/b/326318 imported/w3c/web-platform-tests/fullscreen/api/document-fullscreen-keyboard-lock-escape.window.html [ Pass Failure ]

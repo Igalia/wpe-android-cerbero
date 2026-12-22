@@ -9,7 +9,7 @@ class Recipe(recipe.Recipe):
     remotes = {'origin' : 'https://github.com/WebKit/WebKit.git'}
     partial_clone = True
     version = 'git' #use just 'git' for individual commits or the version string for release tags
-    commit = 'df47ac8c'
+    commit = 'a9e50419'
 
     wpewebkit_commit = os.environ.get('WPEWEBKIT_COMMIT')
     if wpewebkit_commit:
@@ -91,21 +91,18 @@ class Recipe(recipe.Recipe):
 
     patches = [
         'wpewebkit/0001-WPE-media-video-seek-pause.html-is-slightly-flaky.patch',
-        'wpewebkit/0002-GLib-Destroying-an-icon-database-whose-database-is-c.patch',
-        'wpewebkit/0003-Move-AutofillElements-out-of-the-Cocoa-folder.patch',
-        'wpewebkit/0004-GTK-WPE-Give-password-managers-the-login-fields-of-p.patch',
-        'wpewebkit/0005-WPE-Android-Let-the-process-manager-hold-processes-a.patch',
-        'wpewebkit/0006-WPE-Android-Apply-the-throttle-state-of-auxiliary-pr.patch',
-        'wpewebkit/0007-WPE-Android-Let-hidden-pages-that-change-their-title.patch',
-        'wpewebkit/0008-GTK-WPE-Touches-set-active-and-leave-hover-to-the-mo.patch',
-        'wpewebkit/0009-GStreamer-Run-Web-Audio-at-the-rate-of-the-default-a.patch',
-        'wpewebkit/0010-GLib-Add-API-to-run-scripts-without-a-user-gesture.patch',
-        'wpewebkit/0011-GTK-WPE-Forget-the-focused-element-of-a-page-when-it.patch',
-        'wpewebkit/0012-GTK-WPE-Tell-the-system-how-long-compositor-frames-t.patch',
-        'wpewebkit/0013-GTK-WPE-Add-a-setting-to-honor-the-viewport-meta-tag.patch',
-        'wpewebkit/0014-WPE-Follow-changes-of-the-refresh-rate-of-a-screen.patch',
-        'wpewebkit/0015-WPE-Support-date-and-time-input-types.patch',
-        'wpewebkit/0016-GTK-WPE-Clicks-and-context-menus-are-lost-while-a-to.patch',
+        'wpewebkit/0002-Move-AutofillElements-out-of-the-Cocoa-folder.patch',
+        'wpewebkit/0003-GTK-WPE-Give-password-managers-the-login-fields-of-p.patch',
+        'wpewebkit/0004-WPE-Android-Let-the-process-manager-hold-processes-a.patch',
+        'wpewebkit/0005-WPE-Android-Apply-the-throttle-state-of-auxiliary-pr.patch',
+        'wpewebkit/0006-WPE-Android-Let-hidden-pages-that-change-their-title.patch',
+        'wpewebkit/0007-GTK-WPE-Touches-set-active-and-leave-hover-to-the-mo.patch',
+        'wpewebkit/0008-GStreamer-Run-Web-Audio-at-the-rate-of-the-default-a.patch',
+        'wpewebkit/0009-GTK-WPE-Tell-the-system-how-long-compositor-frames-t.patch',
+        'wpewebkit/0010-GTK-WPE-Add-a-setting-to-honor-the-viewport-meta-tag.patch',
+        'wpewebkit/0011-WPE-Follow-changes-of-the-refresh-rate-of-a-screen.patch',
+        'wpewebkit/0012-WPE-Support-date-and-time-input-types.patch',
+        'wpewebkit/0013-GTK-WPE-Clicks-and-context-menus-are-lost-while-a-to.patch',
     ]
 
     files_libs = [
