@@ -1,0 +1,139 @@
+From 21ac63186570bb0d64c81e7a99948f9609505397 Mon Sep 17 00:00:00 2001
+From: "Juan J. Sanchez" <jjsanchez@igalia.com>
+Date: Tue, 22 Dec 2026 10:58:51 +0100
+Subject: [PATCH] [GTK][WPE] Clicks and context menus are lost while a touch is
+ down
+
+Need the bug URL (OOPS!).
+
+Reviewed by NOBODY (OOPS!).
+
+PointerCaptureController makes no pointer event from a mouse event while a
+touch pointer is ready. The click, auxclick and contextmenu events are only
+dispatched as pointer events, so they are lost too: those of a mouse, and those
+that GTK and WPE synthesize from another touch. An embedder of the WPE platform
+API that asks for the context menu of a long press while the finger is still
+down gets none.
+
+The check comes from 227788@main, for the mouse press that iOS synthesizes when
+a long press starts a system drag. GTK and WPE do not need it, since
+dispatchPointerEventIfNeeded() already makes no pointerdown and pointerup from
+the mouse events that they synthesize from a touch. The check also had an uneven
+effect there. A touch pointer is ready from the first touch with its identifier
+until a touch with it ends, so a cancelled touch kept blocking these events after
+it, and the pointer is never ready again after that end.
+
+Do the check in Cocoa ports only.
+
+Test: fast/events/touch/mouse-click-while-touch-is-down.html
+
+* LayoutTests/fast/events/touch/mouse-click-while-touch-is-down-expected.txt: Added.
+* LayoutTests/fast/events/touch/mouse-click-while-touch-is-down.html: Added.
+* Source/WebCore/page/PointerCaptureController.cpp:
+(WebCore::PointerCaptureController::pointerEventForMouseEvent):
+---
+ ...use-click-while-touch-is-down-expected.txt |  3 +
+ .../mouse-click-while-touch-is-down.html      | 61 +++++++++++++++++++
+ .../WebCore/page/PointerCaptureController.cpp |  2 +
+ 3 files changed, 66 insertions(+)
+ create mode 100644 LayoutTests/fast/events/touch/mouse-click-while-touch-is-down-expected.txt
+ create mode 100644 LayoutTests/fast/events/touch/mouse-click-while-touch-is-down.html
+
+diff --git a/LayoutTests/fast/events/touch/mouse-click-while-touch-is-down-expected.txt b/LayoutTests/fast/events/touch/mouse-click-while-touch-is-down-expected.txt
+new file mode 100644
+index 0000000000..6b23d5e09d
+--- /dev/null
++++ b/LayoutTests/fast/events/touch/mouse-click-while-touch-is-down-expected.txt
+@@ -0,0 +1,3 @@
++
++PASS Clicks are not held back by a touch that is down.
++
+diff --git a/LayoutTests/fast/events/touch/mouse-click-while-touch-is-down.html b/LayoutTests/fast/events/touch/mouse-click-while-touch-is-down.html
+new file mode 100644
+index 0000000000..031bb6afe9
+--- /dev/null
++++ b/LayoutTests/fast/events/touch/mouse-click-while-touch-is-down.html
+@@ -0,0 +1,61 @@
++<!DOCTYPE html><!-- webkit-test-runner [ runSingly=true ] -->
++<html>
++<head>
++<meta charset="utf-8">
++<script src="../../../resources/testharness.js"></script>
++<script src="../../../resources/testharnessreport.js"></script>
++<script src="../../../resources/ui-helper.js"></script>
++</head>
++<body>
++<div id="target" style="width: 100px; height: 100px"></div>
++<script>
++async function clickTarget() {
++    eventSender.leapForward(1000);
++    await eventSender.asyncMouseMoveTo(50, 50);
++    await eventSender.asyncMouseDown();
++    await eventSender.asyncMouseUp();
++}
++
++promise_test(async test => {
++    let touchPointerdowns = 0;
++    document.addEventListener("pointerdown", event => {
++        if (event.pointerType == "touch")
++            touchPointerdowns++;
++    });
++    // Touches only reach a page that listens to them, which WebKit learns with the next rendering update.
++    await UIHelper.renderingUpdate();
++
++    // Two fingers go down away from the target and the first one goes up, so that the touch that stays down has the
++    // second touch identifier. Touch emulation uses the first one. The test has a web view of its own, since WebKit
++    // remembers the touches of earlier tests in the same one.
++    eventSender.clearTouchPoints();
++    eventSender.addTouchPoint(300, 300);
++    await eventSender.asyncTouchStart();
++    eventSender.addTouchPoint(310, 310);
++    await eventSender.asyncTouchStart();
++    eventSender.releaseTouchPoint(0);
++    await eventSender.asyncTouchEnd();
++    test.add_cleanup(async () => {
++        eventSender.releaseTouchPoint(0);
++        await eventSender.asyncTouchEnd();
++    });
++    assert_equals(touchPointerdowns, 2, "both touches reached the page");
++
++    const target = document.getElementById("target");
++    let events = [];
++    for (const type of ["pointerdown", "pointerup", "click"])
++        target.addEventListener(type, event => events.push(`${event.type}:${event.pointerType}`));
++    await clickTarget();
++    assert_array_equals(events, ["pointerdown:mouse", "pointerup:mouse", "click:mouse"], "a mouse click");
++
++    // Touch emulation makes a tap out of a mouse click. Its click comes once its touch has ended, as when taps follow
++    // each other quickly and the touch of the next one is down.
++    internals.settings.setTouchEventEmulationEnabled(true);
++    test.add_cleanup(() => internals.settings.setTouchEventEmulationEnabled(false));
++    events = [];
++    await clickTarget();
++    assert_equals(events.filter(event => event.startsWith("click:")).length, 1, "clicks of a tap");
++}, "Clicks are not held back by a touch that is down.");
++</script>
++</body>
++</html>
+diff --git a/Source/WebCore/page/PointerCaptureController.cpp b/Source/WebCore/page/PointerCaptureController.cpp
+index b145858079..a1d94332b7 100644
+--- a/Source/WebCore/page/PointerCaptureController.cpp
++++ b/Source/WebCore/page/PointerCaptureController.cpp
+@@ -533,12 +533,14 @@ void PointerCaptureController::clearUnmatchedMouseDown(PointerID pointerID)
+ 
+ RefPtr<PointerEvent> PointerCaptureController::pointerEventForMouseEvent(const MouseEvent& mouseEvent, PointerID pointerId, const String& pointerType)
+ {
++#if PLATFORM(COCOA)
+     // If we already have known touches then we cannot dispatch a mouse event,
+     // for instance in the case of a long press to initiate a system drag.
+     for (auto& capturingData : borrow(m_activePointerIdsToCapturingData).values()) {
+         if (capturingData->pointerType == touchPointerEventType() && capturingData->state == CapturingData::State::Ready)
+             return nullptr;
+     }
++#endif
+ 
+     const auto& type = mouseEvent.type();
+     const auto& names = eventNames();
+-- 
+2.53.0
+
