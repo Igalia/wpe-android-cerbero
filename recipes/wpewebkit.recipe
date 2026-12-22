@@ -105,6 +105,7 @@ class Recipe(recipe.Recipe):
         'wpewebkit/0013-GTK-WPE-Add-a-setting-to-honor-the-viewport-meta-tag.patch',
         'wpewebkit/0014-WPE-Follow-changes-of-the-refresh-rate-of-a-screen.patch',
         'wpewebkit/0015-WPE-Support-date-and-time-input-types.patch',
+        'wpewebkit/0016-GTK-WPE-Clicks-and-context-menus-are-lost-while-a-to.patch',
     ]
 
     files_libs = [
