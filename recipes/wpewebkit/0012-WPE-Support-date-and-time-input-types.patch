@@ -1,4 +1,4 @@
-From a80ba531ba88ffa87291f3571d65f1719035171d Mon Sep 17 00:00:00 2001
+From 033ed46fb12cf3024d59960b3ec2841658367416 Mon Sep 17 00:00:00 2001
 From: "Juan J. Sanchez" <jjsanchez@igalia.com>
 Date: Tue, 22 Dec 2026 01:47:21 +0100
 Subject: [PATCH] [WPE] Support date and time input types
@@ -61,7 +61,7 @@ during each call, as WebColorChooser does.
  .../WebCore/platform/DateTimeChooserClient.h  |   7 +-
  Source/WebKit/PlatformWPE.cmake               |   1 +
  Source/WebKit/Scripts/webkit/messages.py      |   2 +
- .../tests/MessageArgumentDescriptions.cpp     |   1 +
+ .../webkit/tests/MessageArgumentJSValues.cpp  |   1 +
  .../Shared/WTFArgumentCoders.serialization.in |   1 +
  Source/WebKit/SourcesWPE.txt                  |   2 +
  .../API/glib/WebKitAutocleanups.h.in          |   3 +
@@ -99,7 +99,7 @@ during each call, as WebColorChooser does.
 
 diff --git a/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/css/css-pseudo/input-element-pseudo-open-click.optional-expected.txt b/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/css/css-pseudo/input-element-pseudo-open-click.optional-expected.txt
 new file mode 100644
-index 0000000000..358d1de027
+index 000000000000..358d1de02731
 --- /dev/null
 +++ b/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/css/css-pseudo/input-element-pseudo-open-click.optional-expected.txt
 @@ -0,0 +1,12 @@
@@ -117,7 +117,7 @@ index 0000000000..358d1de027
 +
 diff --git a/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/css/css-pseudo/input-element-pseudo-open.optional-expected.txt b/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/css/css-pseudo/input-element-pseudo-open.optional-expected.txt
 new file mode 100644
-index 0000000000..b4b141af71
+index 000000000000..b4b141af71e9
 --- /dev/null
 +++ b/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/css/css-pseudo/input-element-pseudo-open.optional-expected.txt
 @@ -0,0 +1,12 @@
@@ -134,7 +134,7 @@ index 0000000000..b4b141af71
 +FAIL CSS :open for <input type=text list=datalist> assert_true: Should match :open after opening the list. expected true got false
 +
 diff --git a/Source/WebCore/html/BaseDateAndTimeInputType.cpp b/Source/WebCore/html/BaseDateAndTimeInputType.cpp
-index 1ca115fed9..cebb434121 100644
+index fb37d332805a..b806683d7789 100644
 --- a/Source/WebCore/html/BaseDateAndTimeInputType.cpp
 +++ b/Source/WebCore/html/BaseDateAndTimeInputType.cpp
 @@ -369,7 +369,8 @@ void BaseDateAndTimeInputType::showPicker()
@@ -148,7 +148,7 @@ index 1ca115fed9..cebb434121 100644
      }
  }
 diff --git a/Source/WebCore/html/BaseDateAndTimeInputType.h b/Source/WebCore/html/BaseDateAndTimeInputType.h
-index 2c6920a377..c9290d73ad 100644
+index 2c6920a377e4..c9290d73adec 100644
 --- a/Source/WebCore/html/BaseDateAndTimeInputType.h
 +++ b/Source/WebCore/html/BaseDateAndTimeInputType.h
 @@ -48,7 +48,6 @@ struct DateTimeChooserParameters;
@@ -173,7 +173,7 @@ index 2c6920a377..c9290d73ad 100644
      AtomString localeIdentifier() const final;
  
 diff --git a/Source/WebCore/html/DateInputType.h b/Source/WebCore/html/DateInputType.h
-index 2f0b7eff06..b2fc1f7cd3 100644
+index 2f0b7eff060b..b2fc1f7cd3f6 100644
 --- a/Source/WebCore/html/DateInputType.h
 +++ b/Source/WebCore/html/DateInputType.h
 @@ -37,7 +37,6 @@ namespace WebCore {
@@ -185,7 +185,7 @@ index 2f0b7eff06..b2fc1f7cd3 100644
      static Ref<DateInputType> create(HTMLInputElement& element)
      {
 diff --git a/Source/WebCore/html/DateTimeLocalInputType.h b/Source/WebCore/html/DateTimeLocalInputType.h
-index 6b6616095d..5e52760fc8 100644
+index 6b6616095da8..5e52760fc869 100644
 --- a/Source/WebCore/html/DateTimeLocalInputType.h
 +++ b/Source/WebCore/html/DateTimeLocalInputType.h
 @@ -37,7 +37,6 @@ namespace WebCore {
@@ -197,7 +197,7 @@ index 6b6616095d..5e52760fc8 100644
      static Ref<DateTimeLocalInputType> create(HTMLInputElement& element)
      {
 diff --git a/Source/WebCore/html/MonthInputType.cpp b/Source/WebCore/html/MonthInputType.cpp
-index d28d814bfb..455155e232 100644
+index d28d814bfb7f..455155e232cc 100644
 --- a/Source/WebCore/html/MonthInputType.cpp
 +++ b/Source/WebCore/html/MonthInputType.cpp
 @@ -135,6 +135,7 @@ std::optional<DateComponents> MonthInputType::setMillisecondToDateComponents(dou
@@ -217,7 +217,7 @@ index d28d814bfb..455155e232 100644
  bool MonthInputType::isValidFormat(OptionSet<DateTimeFormatValidationResults> results) const
  {
 diff --git a/Source/WebCore/html/MonthInputType.h b/Source/WebCore/html/MonthInputType.h
-index d9eeaba6fb..84b9ebd591 100644
+index d9eeaba6fb3e..84b9ebd59193 100644
 --- a/Source/WebCore/html/MonthInputType.h
 +++ b/Source/WebCore/html/MonthInputType.h
 @@ -37,7 +37,6 @@ namespace WebCore {
@@ -241,7 +241,7 @@ index d9eeaba6fb..84b9ebd591 100644
      bool isValidFormat(OptionSet<DateTimeFormatValidationResults>) const final;
      String formatDateTimeFieldsState(const DateTimeFieldsState&) const final;
 diff --git a/Source/WebCore/html/TimeInputType.cpp b/Source/WebCore/html/TimeInputType.cpp
-index f9843211a8..58ad06ec97 100644
+index f9843211a87c..58ad06ec972d 100644
 --- a/Source/WebCore/html/TimeInputType.cpp
 +++ b/Source/WebCore/html/TimeInputType.cpp
 @@ -110,6 +110,7 @@ std::optional<DateComponents> TimeInputType::setMillisecondToDateComponents(doub
@@ -261,7 +261,7 @@ index f9843211a8..58ad06ec97 100644
  bool TimeInputType::isValidFormat(OptionSet<DateTimeFormatValidationResults> results) const
  {
 diff --git a/Source/WebCore/html/TimeInputType.h b/Source/WebCore/html/TimeInputType.h
-index 566462507c..7d394ed5a5 100644
+index 566462507c9e..7d394ed5a57f 100644
 --- a/Source/WebCore/html/TimeInputType.h
 +++ b/Source/WebCore/html/TimeInputType.h
 @@ -37,7 +37,6 @@ namespace WebCore {
@@ -285,7 +285,7 @@ index 566462507c..7d394ed5a5 100644
      bool isValidFormat(OptionSet<DateTimeFormatValidationResults>) const final;
      String formatDateTimeFieldsState(const DateTimeFieldsState&) const final;
 diff --git a/Source/WebCore/html/WeekInputType.h b/Source/WebCore/html/WeekInputType.h
-index 31c0a9e4c0..bf35a459d6 100644
+index 31c0a9e4c020..bf35a459d66d 100644
 --- a/Source/WebCore/html/WeekInputType.h
 +++ b/Source/WebCore/html/WeekInputType.h
 @@ -37,7 +37,6 @@ namespace WebCore {
@@ -297,7 +297,7 @@ index 31c0a9e4c0..bf35a459d6 100644
      static Ref<WeekInputType> create(HTMLInputElement& element)
      {
 diff --git a/Source/WebCore/platform/DateTimeChooser.h b/Source/WebCore/platform/DateTimeChooser.h
-index 12da6a86a8..60c537743f 100644
+index 12da6a86a844..60c537743f67 100644
 --- a/Source/WebCore/platform/DateTimeChooser.h
 +++ b/Source/WebCore/platform/DateTimeChooser.h
 @@ -31,13 +31,18 @@
@@ -320,7 +320,7 @@ index 12da6a86a8..60c537743f 100644
      WTF_MAKE_TZONE_ALLOCATED_INLINE(DateTimeChooser);
  public:
 diff --git a/Source/WebCore/platform/DateTimeChooserClient.h b/Source/WebCore/platform/DateTimeChooserClient.h
-index 52241a0b14..16e0d81266 100644
+index 52241a0b1443..16e0d8126660 100644
 --- a/Source/WebCore/platform/DateTimeChooserClient.h
 +++ b/Source/WebCore/platform/DateTimeChooserClient.h
 @@ -30,14 +30,11 @@
@@ -341,10 +341,10 @@ index 52241a0b14..16e0d81266 100644
      virtual ~DateTimeChooserClient() = default;
  
 diff --git a/Source/WebKit/PlatformWPE.cmake b/Source/WebKit/PlatformWPE.cmake
-index d4af834cb1..fabe629e34 100644
+index f0d5da0118ec..90555b2fab02 100644
 --- a/Source/WebKit/PlatformWPE.cmake
 +++ b/Source/WebKit/PlatformWPE.cmake
-@@ -180,6 +180,7 @@ set(WPE_API_HEADER_TEMPLATES
+@@ -181,6 +181,7 @@ set(WPE_API_HEADER_TEMPLATES
      ${WEBKIT_DIR}/UIProcess/API/glib/WebKitContextMenuActions.h.in
      ${WEBKIT_DIR}/UIProcess/API/glib/WebKitContextMenuItem.h.in
      ${WEBKIT_DIR}/UIProcess/API/glib/WebKitCookieManager.h.in
@@ -353,7 +353,7 @@ index d4af834cb1..fabe629e34 100644
      ${WEBKIT_DIR}/UIProcess/API/glib/WebKitDeviceInfoPermissionRequest.h.in
      ${WEBKIT_DIR}/UIProcess/API/glib/WebKitDownload.h.in
 diff --git a/Source/WebKit/Scripts/webkit/messages.py b/Source/WebKit/Scripts/webkit/messages.py
-index aaeb03d3a5..e78d6d9eee 100644
+index 35ac26a87233..df16998f798c 100644
 --- a/Source/WebKit/Scripts/webkit/messages.py
 +++ b/Source/WebKit/Scripts/webkit/messages.py
 @@ -547,6 +547,7 @@ def serialized_identifiers():
@@ -364,7 +364,7 @@ index aaeb03d3a5..e78d6d9eee 100644
          'WebCore::DebuggerPauseSessionIdentifier',
          'WebCore::DictationContext',
          'WebCore::NodeIdentifier',
-@@ -1701,6 +1702,7 @@ def headers_for_type(type, for_implementation_file=False):
+@@ -1700,6 +1701,7 @@ def headers_for_type(type, for_implementation_file=False):
          'WebCore::DOMCacheEngine::RemoveCacheIdentifierOrError': ['<WebCore/DOMCacheEngine.h>'],
          'WebCore::DOMPasteAccessCategory': ['<WebCore/DOMPasteAccess.h>'],
          'WebCore::DOMPasteAccessResponse': ['<WebCore/DOMPasteAccess.h>'],
@@ -372,11 +372,11 @@ index aaeb03d3a5..e78d6d9eee 100644
          'WebCore::DragApplicationFlags': ['<WebCore/DragData.h>'],
          'WebCore::DragEventTargetData': ['<WebCore/DragEventTargetData.h>'],
          'WebCore::DragHandlingMethod': ['<WebCore/DragActions.h>'],
-diff --git a/Source/WebKit/Scripts/webkit/tests/MessageArgumentDescriptions.cpp b/Source/WebKit/Scripts/webkit/tests/MessageArgumentDescriptions.cpp
-index d1a47963b9..9c91e34e2e 100644
---- a/Source/WebKit/Scripts/webkit/tests/MessageArgumentDescriptions.cpp
-+++ b/Source/WebKit/Scripts/webkit/tests/MessageArgumentDescriptions.cpp
-@@ -587,6 +587,7 @@ Vector<ASCIILiteral> serializedIdentifiers()
+diff --git a/Source/WebKit/Scripts/webkit/tests/MessageArgumentJSValues.cpp b/Source/WebKit/Scripts/webkit/tests/MessageArgumentJSValues.cpp
+index 063202ac7b23..e9d9cb10fad4 100644
+--- a/Source/WebKit/Scripts/webkit/tests/MessageArgumentJSValues.cpp
++++ b/Source/WebKit/Scripts/webkit/tests/MessageArgumentJSValues.cpp
+@@ -585,6 +585,7 @@ Vector<ASCIILiteral> serializedIdentifiers()
          "WebCore::BackgroundFetchRecordIdentifier"_s,
          "WebCore::BrowsingContextGroupIdentifier"_s,
          "WebCore::DOMCacheIdentifierID"_s,
@@ -385,7 +385,7 @@ index d1a47963b9..9c91e34e2e 100644
          "WebCore::DictationContext"_s,
          "WebCore::NodeIdentifier"_s,
 diff --git a/Source/WebKit/Shared/WTFArgumentCoders.serialization.in b/Source/WebKit/Shared/WTFArgumentCoders.serialization.in
-index 1bdb2b4e25..86fce10cd0 100644
+index 1bdb2b4e2524..86fce10cd0f5 100644
 --- a/Source/WebKit/Shared/WTFArgumentCoders.serialization.in
 +++ b/Source/WebKit/Shared/WTFArgumentCoders.serialization.in
 @@ -125,6 +125,7 @@ template: struct WebCore::AttributedStringTextTableIDType
@@ -397,7 +397,7 @@ index 1bdb2b4e25..86fce10cd0 100644
  template: struct WebCore::DictationContextType
  template: struct WebCore::FrameIdentifierType
 diff --git a/Source/WebKit/SourcesWPE.txt b/Source/WebKit/SourcesWPE.txt
-index ddf3f4c363..6254c308a9 100644
+index 0080ad0e5c87..724ccdd197c1 100644
 --- a/Source/WebKit/SourcesWPE.txt
 +++ b/Source/WebKit/SourcesWPE.txt
 @@ -151,6 +151,7 @@ UIProcess/API/glib/WebKitColorChooserRequest.cpp @no-unify
@@ -417,7 +417,7 @@ index ddf3f4c363..6254c308a9 100644
  UIProcess/API/wpe/WebKitInputMethodContextImplWPE.cpp @no-unify
  UIProcess/API/wpe/WebKitPopupMenu.cpp @no-unify
 diff --git a/Source/WebKit/UIProcess/API/glib/WebKitAutocleanups.h.in b/Source/WebKit/UIProcess/API/glib/WebKitAutocleanups.h.in
-index d9d0a1ec22..1ef8855473 100644
+index d9d0a1ec2240..1ef88554735e 100644
 --- a/Source/WebKit/UIProcess/API/glib/WebKitAutocleanups.h.in
 +++ b/Source/WebKit/UIProcess/API/glib/WebKitAutocleanups.h.in
 @@ -39,6 +39,9 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC (WebKitColorChooserRequest, g_object_unref)
@@ -432,7 +432,7 @@ index d9d0a1ec22..1ef8855473 100644
  G_DEFINE_AUTOPTR_CLEANUP_FUNC (WebKitFaviconDatabase, g_object_unref)
 diff --git a/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequest.cpp b/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequest.cpp
 new file mode 100644
-index 0000000000..d1e2c48b9e
+index 000000000000..d1e2c48b9e4d
 --- /dev/null
 +++ b/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequest.cpp
 @@ -0,0 +1,527 @@
@@ -965,7 +965,7 @@ index 0000000000..d1e2c48b9e
 +}
 diff --git a/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequest.h.in b/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequest.h.in
 new file mode 100644
-index 0000000000..f3e4fe5090
+index 000000000000..f3e4fe5090a6
 --- /dev/null
 +++ b/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequest.h.in
 @@ -0,0 +1,117 @@
@@ -1088,7 +1088,7 @@ index 0000000000..f3e4fe5090
 +#endif
 diff --git a/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequestPrivate.h b/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequestPrivate.h
 new file mode 100644
-index 0000000000..1d445eb817
+index 000000000000..1d445eb817a8
 --- /dev/null
 +++ b/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequestPrivate.h
 @@ -0,0 +1,33 @@
@@ -1126,7 +1126,7 @@ index 0000000000..1d445eb817
 +// The value for the element, or std::nullopt when the request ended without one.
 +const std::optional<String>& webkitDateTimeChooserRequestGetSelectedValue(WebKitDateTimeChooserRequest*);
 diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp b/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
-index a165a54335..803dfa7c23 100644
+index 60bbb5444392..788f8447ffe7 100644
 --- a/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
 +++ b/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
 @@ -209,6 +209,9 @@ enum {
@@ -1178,7 +1178,7 @@ index a165a54335..803dfa7c23 100644
  {
      if (!webView->priv->editorState)
 diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in b/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in
-index 13335874cc..064356affb 100644
+index ede0899c00a3..e2c900d14e15 100644
 --- a/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in
 +++ b/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in
 @@ -31,6 +31,9 @@
@@ -1213,7 +1213,7 @@ index 13335874cc..064356affb 100644
  #endif
  #endif
 diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebViewPrivate.h b/Source/WebKit/UIProcess/API/glib/WebKitWebViewPrivate.h
-index 77752cc106..dbd37e320e 100644
+index 77752cc1060b..dbd37e320e5c 100644
 --- a/Source/WebKit/UIProcess/API/glib/WebKitWebViewPrivate.h
 +++ b/Source/WebKit/UIProcess/API/glib/WebKitWebViewPrivate.h
 @@ -111,6 +111,9 @@ WebKitWebsiteDataManager* webkitWebViewGetWebsiteDataManager(WebKitWebView*);
@@ -1237,7 +1237,7 @@ index 77752cc106..dbd37e320e 100644
  guint createContextMenuSignal(WebKitWebViewClass*);
  
 diff --git a/Source/WebKit/UIProcess/API/glib/webkit.h.in b/Source/WebKit/UIProcess/API/glib/webkit.h.in
-index 20b8ce9c29..ec3a3acb43 100644
+index 20b8ce9c2900..ec3a3acb436e 100644
 --- a/Source/WebKit/UIProcess/API/glib/webkit.h.in
 +++ b/Source/WebKit/UIProcess/API/glib/webkit.h.in
 @@ -52,6 +52,9 @@
@@ -1251,7 +1251,7 @@ index 20b8ce9c29..ec3a3acb43 100644
  #include <@API_INCLUDE_PREFIX@/WebKitDeviceInfoPermissionRequest.h>
  #include <@API_INCLUDE_PREFIX@/WebKitDownload.h>
 diff --git a/Source/WebKit/UIProcess/API/wpe/PageClientImpl.cpp b/Source/WebKit/UIProcess/API/wpe/PageClientImpl.cpp
-index bdc766164e..eb8b28f06a 100644
+index 2f1aa10abce6..80282d19846a 100644
 --- a/Source/WebKit/UIProcess/API/wpe/PageClientImpl.cpp
 +++ b/Source/WebKit/UIProcess/API/wpe/PageClientImpl.cpp
 @@ -42,6 +42,7 @@
@@ -1262,7 +1262,7 @@ index bdc766164e..eb8b28f06a 100644
  #include "WebKitPopupMenu.h"
  #include "WebKitWebViewClient.h"
  #include <WebCore/ActivityState.h>
-@@ -374,7 +375,9 @@ RefPtr<WebDataListSuggestionsDropdown> PageClientImpl::createDataListSuggestions
+@@ -373,7 +374,9 @@ RefPtr<WebDataListSuggestionsDropdown> PageClientImpl::createDataListSuggestions
  
  RefPtr<WebDateTimePicker> PageClientImpl::createDateTimePicker(WebPageProxy& page)
  {
@@ -1275,7 +1275,7 @@ index bdc766164e..eb8b28f06a 100644
  void PageClientImpl::enterAcceleratedCompositingMode(const LayerTreeContext& context)
 diff --git a/Source/WebKit/UIProcess/API/wpe/WebKitDateTimeChooser.cpp b/Source/WebKit/UIProcess/API/wpe/WebKitDateTimeChooser.cpp
 new file mode 100644
-index 0000000000..8cfe69cf4c
+index 000000000000..8cfe69cf4c87
 --- /dev/null
 +++ b/Source/WebKit/UIProcess/API/wpe/WebKitDateTimeChooser.cpp
 @@ -0,0 +1,106 @@
@@ -1387,7 +1387,7 @@ index 0000000000..8cfe69cf4c
 +} // namespace WebKit
 diff --git a/Source/WebKit/UIProcess/API/wpe/WebKitDateTimeChooser.h b/Source/WebKit/UIProcess/API/wpe/WebKitDateTimeChooser.h
 new file mode 100644
-index 0000000000..92d7a755c4
+index 000000000000..92d7a755c43a
 --- /dev/null
 +++ b/Source/WebKit/UIProcess/API/wpe/WebKitDateTimeChooser.h
 @@ -0,0 +1,52 @@
@@ -1444,7 +1444,7 @@ index 0000000000..92d7a755c4
 +
 +} // namespace WebKit
 diff --git a/Source/WebKit/UIProcess/API/wpe/WebKitWebViewClient.h b/Source/WebKit/UIProcess/API/wpe/WebKitWebViewClient.h
-index f79f9c86dd..577c6110a5 100644
+index f79f9c86dde7..577c6110a5b6 100644
 --- a/Source/WebKit/UIProcess/API/wpe/WebKitWebViewClient.h
 +++ b/Source/WebKit/UIProcess/API/wpe/WebKitWebViewClient.h
 @@ -25,6 +25,7 @@
@@ -1464,7 +1464,7 @@ index f79f9c86dd..577c6110a5 100644
  private:
      bool isGLibBasedAPI() override { return true; }
 diff --git a/Source/WebKit/UIProcess/API/wpe/WebKitWebViewWPE.cpp b/Source/WebKit/UIProcess/API/wpe/WebKitWebViewWPE.cpp
-index 72c275159e..db92aa7650 100644
+index 72c275159eac..db92aa765042 100644
 --- a/Source/WebKit/UIProcess/API/wpe/WebKitWebViewWPE.cpp
 +++ b/Source/WebKit/UIProcess/API/wpe/WebKitWebViewWPE.cpp
 @@ -259,6 +259,43 @@ guint createRunColorChooserSignal(WebKitWebViewClass* webViewClass)
@@ -1512,7 +1512,7 @@ index 72c275159e..db92aa7650 100644
  {
      /**
 diff --git a/Source/WebKit/UIProcess/WebDateTimePicker.cpp b/Source/WebKit/UIProcess/WebDateTimePicker.cpp
-index 769d7d230e..8611fe8fc4 100644
+index 769d7d230e9b..8611fe8fc4dd 100644
 --- a/Source/WebKit/UIProcess/WebDateTimePicker.cpp
 +++ b/Source/WebKit/UIProcess/WebDateTimePicker.cpp
 @@ -38,16 +38,17 @@ WebDateTimePicker::WebDateTimePicker(WebPageProxy& page)
@@ -1536,7 +1536,7 @@ index 769d7d230e..8611fe8fc4 100644
  
  } // namespace WebKit
 diff --git a/Source/WebKit/UIProcess/WebDateTimePicker.h b/Source/WebKit/UIProcess/WebDateTimePicker.h
-index af0e0b39ad..92d1abaa39 100644
+index af0e0b39adb9..92d1abaa39c5 100644
 --- a/Source/WebKit/UIProcess/WebDateTimePicker.h
 +++ b/Source/WebKit/UIProcess/WebDateTimePicker.h
 @@ -25,6 +25,7 @@
@@ -1568,10 +1568,10 @@ index af0e0b39ad..92d1abaa39 100644
  
  } // namespace WebKit
 diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
-index aa0d7b6ec2..156e9823f6 100644
+index 44d07463e8e8..8e697c07f57e 100644
 --- a/Source/WebKit/UIProcess/WebPageProxy.cpp
 +++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
-@@ -15182,7 +15182,9 @@ void WebPageProxy::pageDidScroll(const WebCore::IntPoint& scrollOffset)
+@@ -15202,7 +15202,9 @@ void WebPageProxy::pageDidScroll(const WebCore::IntPoint& scrollOffset)
          return;
  #endif
  
@@ -1582,7 +1582,7 @@ index aa0d7b6ec2..156e9823f6 100644
      closeOverlayedViews();
  #endif
  }
-@@ -16048,7 +16050,7 @@ void WebPageProxy::didSelectOption(const String& selectedOption, std::optional<W
+@@ -16068,7 +16070,7 @@ void WebPageProxy::didSelectOption(const String& selectedOption, std::optional<W
      sendToProcessContainingFrame(targetFrameID, Messages::WebPage::DidSelectDataListOption(selectedOption));
  }
  
@@ -1591,7 +1591,7 @@ index aa0d7b6ec2..156e9823f6 100644
  {
      if (!m_dateTimePicker) {
          if (RefPtr pageClient = this->pageClient())
-@@ -16056,7 +16058,7 @@ void WebPageProxy::showDateTimePicker(WebCore::DateTimeChooserParameters&& param
+@@ -16076,7 +16078,7 @@ void WebPageProxy::showDateTimePicker(WebCore::DateTimeChooserParameters&& param
      }
  
      if (RefPtr dateTimePicker = m_dateTimePicker)
@@ -1600,7 +1600,7 @@ index aa0d7b6ec2..156e9823f6 100644
  }
  
  void WebPageProxy::endDateTimePicker()
-@@ -16073,17 +16075,19 @@ void WebPageProxy::didChooseDate(StringView date)
+@@ -16093,17 +16095,19 @@ void WebPageProxy::didChooseDate(StringView date)
          return;
  
      auto frameID = m_dateTimePicker ? m_dateTimePicker->frameID() : std::nullopt;
@@ -1624,7 +1624,7 @@ index aa0d7b6ec2..156e9823f6 100644
  
  WebInspectorUIProxy* WebPageProxy::inspector() const
 diff --git a/Source/WebKit/UIProcess/WebPageProxy.h b/Source/WebKit/UIProcess/WebPageProxy.h
-index aff10709d2..93f00f6748 100644
+index 6242d03f280a..884c8165b082 100644
 --- a/Source/WebKit/UIProcess/WebPageProxy.h
 +++ b/Source/WebKit/UIProcess/WebPageProxy.h
 @@ -344,6 +344,7 @@ struct ContentRuleListResults;
@@ -1635,7 +1635,7 @@ index aff10709d2..93f00f6748 100644
  struct DateTimeChooserParameters;
  struct DiagnosticLoggingDictionary;
  struct DictationContextType;
-@@ -465,6 +466,7 @@ using BackForwardItemIdentifier = ProcessQualified<ObjectIdentifier<BackForwardI
+@@ -466,6 +467,7 @@ using BackForwardItemIdentifier = ProcessQualified<ObjectIdentifier<BackForwardI
  using BackForwardFrameItemIdentifier = ProcessQualified<ObjectIdentifier<BackForwardFrameItemIdentifierType>>;
  using MarkableBackForwardItemIdentifier = WTF::Markable<BackForwardItemIdentifier>;
  using MarkableBackForwardFrameItemIdentifier = WTF::Markable<BackForwardFrameItemIdentifier>;
@@ -1643,7 +1643,7 @@ index aff10709d2..93f00f6748 100644
  using DictationContext = ObjectIdentifier<DictationContextType>;
  using FramesPerSecond = unsigned;
  using FloatBoxExtent = RectEdges<float>;
-@@ -2648,7 +2650,8 @@ public:
+@@ -2649,7 +2651,8 @@ public:
      void didCloseSuggestions(std::optional<WebCore::FrameIdentifier>);
  
      void didChooseDate(StringView);
@@ -1653,7 +1653,7 @@ index aff10709d2..93f00f6748 100644
  
      void updateCurrentModifierState();
  
-@@ -3752,7 +3755,7 @@ private:
+@@ -3756,7 +3759,7 @@ private:
      void handleKeydownInDataList(const String&);
      void endDataListSuggestions();
  
@@ -1663,10 +1663,10 @@ index aff10709d2..93f00f6748 100644
  
      void closeOverlayedViews();
 diff --git a/Source/WebKit/UIProcess/WebPageProxy.messages.in b/Source/WebKit/UIProcess/WebPageProxy.messages.in
-index be9bfe8a46..a1cdde0fbb 100644
+index 719e804d0879..a5cdd5d298f1 100644
 --- a/Source/WebKit/UIProcess/WebPageProxy.messages.in
 +++ b/Source/WebKit/UIProcess/WebPageProxy.messages.in
-@@ -128,7 +128,7 @@ messages -> WebPageProxy {
+@@ -126,7 +126,7 @@ messages -> WebPageProxy {
      [EnabledBy=DataListElementEnabled] HandleKeydownInDataList(String key);
      [EnabledBy=DataListElementEnabled] EndDataListSuggestions();
  
@@ -1676,7 +1676,7 @@ index be9bfe8a46..a1cdde0fbb 100644
  
      # Policy messages
 diff --git a/Source/WebKit/WebProcess/WebCoreSupport/WebDateTimeChooser.cpp b/Source/WebKit/WebProcess/WebCoreSupport/WebDateTimeChooser.cpp
-index 3339de98fe..8866a162db 100644
+index 3339de98feeb..8866a162db5d 100644
 --- a/Source/WebKit/WebProcess/WebCoreSupport/WebDateTimeChooser.cpp
 +++ b/Source/WebKit/WebProcess/WebCoreSupport/WebDateTimeChooser.cpp
 @@ -44,12 +44,15 @@ WebDateTimeChooser::~WebDateTimeChooser() = default;
@@ -1720,7 +1720,7 @@ index 3339de98fe..8866a162db 100644
  
  } // namespace WebKit
 diff --git a/Source/WebKit/WebProcess/WebCoreSupport/WebDateTimeChooser.h b/Source/WebKit/WebProcess/WebCoreSupport/WebDateTimeChooser.h
-index 219a4e6027..66ad8582a4 100644
+index 219a4e602753..66ad8582a407 100644
 --- a/Source/WebKit/WebProcess/WebCoreSupport/WebDateTimeChooser.h
 +++ b/Source/WebKit/WebProcess/WebCoreSupport/WebDateTimeChooser.h
 @@ -26,9 +26,8 @@
@@ -1755,10 +1755,10 @@ index 219a4e6027..66ad8582a4 100644
  
  } // namespace WebKit
 diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.cpp b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
-index 6b5c8fd7d1..b0e39a7662 100644
+index 0a6191eee41e..acb7a9440d9f 100644
 --- a/Source/WebKit/WebProcess/WebPage/WebPage.cpp
 +++ b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
-@@ -6943,19 +6943,31 @@ void WebPage::didCloseSuggestions()
+@@ -6944,19 +6944,31 @@ void WebPage::didCloseSuggestions()
  
  void WebPage::setActiveDateTimeChooser(WebDateTimeChooser& dateTimeChooser)
  {
@@ -1796,7 +1796,7 @@ index 6b5c8fd7d1..b0e39a7662 100644
  
  void WebPage::setActiveOpenPanelResultListener(Ref<WebOpenPanelResultListener>&& openPanelResultListener)
 diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.h b/Source/WebKit/WebProcess/WebPage/WebPage.h
-index 48f3a5cf27..8076d0dfa4 100644
+index 082a53f1d351..4a9ef6d2d25d 100644
 --- a/Source/WebKit/WebProcess/WebPage/WebPage.h
 +++ b/Source/WebKit/WebProcess/WebPage/WebPage.h
 @@ -352,6 +352,7 @@ struct CompositionUnderline;
@@ -1807,7 +1807,7 @@ index 48f3a5cf27..8076d0dfa4 100644
  struct DictationAlternative;
  struct DictationContextType;
  struct ElementContext;
-@@ -420,6 +421,7 @@ using FrameIdentifier = ObjectIdentifier<FrameIdentifierType>;
+@@ -421,6 +422,7 @@ using FrameIdentifier = ObjectIdentifier<FrameIdentifierType>;
  
  using BackForwardItemIdentifier = ProcessQualified<ObjectIdentifier<BackForwardItemIdentifierType>>;
  using BackForwardFrameItemIdentifier = ProcessQualified<ObjectIdentifier<BackForwardFrameItemIdentifierType>>;
@@ -1815,7 +1815,7 @@ index 48f3a5cf27..8076d0dfa4 100644
  using DictationContext = ObjectIdentifier<DictationContextType>;
  using DragEventTargetData = Variant<DragEventHandled, RemoteUserInputEventData>;
  using HTMLMediaElementIdentifier = ObjectIdentifier<MediaPlayerClientIdentifierType>;
-@@ -893,9 +895,9 @@ public:
+@@ -894,9 +896,9 @@ public:
      void didSelectDataListOption(const String&);
      void didCloseSuggestions();
  
@@ -1829,10 +1829,10 @@ index 48f3a5cf27..8076d0dfa4 100644
      WebOpenPanelResultListener* activeOpenPanelResultListener() const LIFETIME_BOUND { return m_activeOpenPanelResultListener.get(); }
      void setActiveOpenPanelResultListener(Ref<WebOpenPanelResultListener>&&);
 diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.messages.in b/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
-index e9a655cf63..88c3ddca36 100644
+index c3d634bf89df..94db125007f0 100644
 --- a/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
 +++ b/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
-@@ -214,8 +214,8 @@ messages -> WebPage WantsAsyncDispatchMessage {
+@@ -211,8 +211,8 @@ messages -> WebPage WantsAsyncDispatchMessage {
      DidSelectDataListOption(String selectedOption);
      DidCloseSuggestions();
  
@@ -1844,7 +1844,7 @@ index e9a655cf63..88c3ddca36 100644
      ScrollBy(enum:uint8_t WebCore::ScrollDirection scrollDirection, enum:uint8_t WebCore::ScrollGranularity scrollGranularity)
      CenterSelectionInVisibleArea()
 diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestUIClient.cpp b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestUIClient.cpp
-index e5d49977e9..fd1028b748 100644
+index e5d49977e956..fd1028b748be 100644
 --- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestUIClient.cpp
 +++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestUIClient.cpp
 @@ -1838,6 +1838,354 @@ static void testWebViewColorChooserRequest(ColorChooserTest* test, gconstpointer
