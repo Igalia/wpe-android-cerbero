@@ -1,0 +1,2218 @@
+From a80ba531ba88ffa87291f3571d65f1719035171d Mon Sep 17 00:00:00 2001
+From: "Juan J. Sanchez" <jjsanchez@igalia.com>
+Date: Tue, 22 Dec 2026 01:47:21 +0100
+Subject: [PATCH] [WPE] Support date and time input types
+ https://bugs.webkit.org/show_bug.cgi?id=298525
+
+Reviewed by NOBODY (OOPS!).
+
+Date and time input elements could only be typed into in WPE, since the
+page client did not create a picker for them. That is hard on a touch
+screen, where nothing happens when the user taps the element.
+
+Add WebKitDateTimeChooserRequest and WebKitWebView::run-date-time-chooser,
+which let the application show a chooser of its own, as it does for color
+input elements. The request gives the limits and the step of the element
+as strings in the format of its value, so that the application does not
+depend on how WebCore counts days, months and milliseconds. A request that
+the application does not handle is cancelled, and the element can still be
+typed into.
+
+MonthInputType and TimeInputType override the functions that open the
+chooser with empty ones, since no port had a chooser for them. They do not
+in WPE, so these elements ask for one too.
+
+The dialog of an application takes the focus from the web view, and an on
+screen keyboard that hides for it can scroll the page. Both ended the
+request as soon as it was shown. Tell WebCore that the focus went to the
+picker for as long as it is open, and do not close the choosers when the
+page scrolls. The latter also fixes color choosers.
+
+The UI process shows one picker at a time, so when a script opens the one
+of another element, tell the first element that its picker ended. It kept
+matching :open and could not open a picker again, in every port.
+
+The messages about the picker did not say which opening of it they were
+for. The UI process took a second element with the same limits for the
+first one, and a page that opened a picker from the change event, or right
+after it closed one, got the end of the previous one for it. Give each
+opening an identifier, send it with the messages, and ignore those about
+an opening that is over. Send the chosen value together with the end of the
+picker when choosing ends it, and keep the picker when a script asks again
+for an element that has it open.
+
+A page that changes the type of the element from the change event crashed,
+in every port with a picker, since that deletes the client of the chooser
+while it still gets the value. Keep a WeakPtr to the client, and protect it
+during each call, as WebColorChooser does.
+---
+ ...nt-pseudo-open-click.optional-expected.txt |  12 +
+ ...-element-pseudo-open.optional-expected.txt |  12 +
+ .../WebCore/html/BaseDateAndTimeInputType.cpp |   3 +-
+ .../WebCore/html/BaseDateAndTimeInputType.h   |   6 +-
+ Source/WebCore/html/DateInputType.h           |   1 -
+ Source/WebCore/html/DateTimeLocalInputType.h  |   1 -
+ Source/WebCore/html/MonthInputType.cpp        |   2 +
+ Source/WebCore/html/MonthInputType.h          |   4 +-
+ Source/WebCore/html/TimeInputType.cpp         |   2 +
+ Source/WebCore/html/TimeInputType.h           |   4 +-
+ Source/WebCore/html/WeekInputType.h           |   1 -
+ Source/WebCore/platform/DateTimeChooser.h     |   5 +
+ .../WebCore/platform/DateTimeChooserClient.h  |   7 +-
+ Source/WebKit/PlatformWPE.cmake               |   1 +
+ Source/WebKit/Scripts/webkit/messages.py      |   2 +
+ .../tests/MessageArgumentDescriptions.cpp     |   1 +
+ .../Shared/WTFArgumentCoders.serialization.in |   1 +
+ Source/WebKit/SourcesWPE.txt                  |   2 +
+ .../API/glib/WebKitAutocleanups.h.in          |   3 +
+ .../API/glib/WebKitDateTimeChooserRequest.cpp | 527 ++++++++++++++++++
+ .../glib/WebKitDateTimeChooserRequest.h.in    | 117 ++++
+ .../WebKitDateTimeChooserRequestPrivate.h     |  33 ++
+ .../UIProcess/API/glib/WebKitWebView.cpp      |  20 +
+ .../UIProcess/API/glib/WebKitWebView.h.in     |   9 +-
+ .../UIProcess/API/glib/WebKitWebViewPrivate.h |   6 +
+ Source/WebKit/UIProcess/API/glib/webkit.h.in  |   3 +
+ .../UIProcess/API/wpe/PageClientImpl.cpp      |   5 +-
+ .../API/wpe/WebKitDateTimeChooser.cpp         | 106 ++++
+ .../UIProcess/API/wpe/WebKitDateTimeChooser.h |  52 ++
+ .../UIProcess/API/wpe/WebKitWebViewClient.h   |   2 +
+ .../UIProcess/API/wpe/WebKitWebViewWPE.cpp    |  37 ++
+ Source/WebKit/UIProcess/WebDateTimePicker.cpp |   5 +-
+ Source/WebKit/UIProcess/WebDateTimePicker.h   |   5 +-
+ Source/WebKit/UIProcess/WebPageProxy.cpp      |  16 +-
+ Source/WebKit/UIProcess/WebPageProxy.h        |   7 +-
+ .../WebKit/UIProcess/WebPageProxy.messages.in |   2 +-
+ .../WebCoreSupport/WebDateTimeChooser.cpp     |  14 +-
+ .../WebCoreSupport/WebDateTimeChooser.h       |   9 +-
+ Source/WebKit/WebProcess/WebPage/WebPage.cpp  |  22 +-
+ Source/WebKit/WebProcess/WebPage/WebPage.h    |   8 +-
+ .../WebProcess/WebPage/WebPage.messages.in    |   4 +-
+ .../WebKit/WKWebView/glib/TestUIClient.cpp    | 352 ++++++++++++
+ 42 files changed, 1388 insertions(+), 43 deletions(-)
+ create mode 100644 LayoutTests/platform/wpe/imported/w3c/web-platform-tests/css/css-pseudo/input-element-pseudo-open-click.optional-expected.txt
+ create mode 100644 LayoutTests/platform/wpe/imported/w3c/web-platform-tests/css/css-pseudo/input-element-pseudo-open.optional-expected.txt
+ create mode 100644 Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequest.cpp
+ create mode 100644 Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequest.h.in
+ create mode 100644 Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequestPrivate.h
+ create mode 100644 Source/WebKit/UIProcess/API/wpe/WebKitDateTimeChooser.cpp
+ create mode 100644 Source/WebKit/UIProcess/API/wpe/WebKitDateTimeChooser.h
+
+diff --git a/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/css/css-pseudo/input-element-pseudo-open-click.optional-expected.txt b/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/css/css-pseudo/input-element-pseudo-open-click.optional-expected.txt
+new file mode 100644
+index 0000000000..358d1de027
+--- /dev/null
++++ b/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/css/css-pseudo/input-element-pseudo-open-click.optional-expected.txt
+@@ -0,0 +1,12 @@
++reset
++
++
++
++PASS CSS :open for <input type=date>
++PASS CSS :open for <input type=datetime-local>
++FAIL CSS :open for <input type=week> assert_true: Should match :open after opening the picker. expected true got false
++PASS CSS :open for <input type=month>
++PASS CSS :open for <input type=time>
++PASS CSS :open for <input type=color>
++PASS CSS :open for <input type=text list=datalist>
++
+diff --git a/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/css/css-pseudo/input-element-pseudo-open.optional-expected.txt b/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/css/css-pseudo/input-element-pseudo-open.optional-expected.txt
+new file mode 100644
+index 0000000000..b4b141af71
+--- /dev/null
++++ b/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/css/css-pseudo/input-element-pseudo-open.optional-expected.txt
+@@ -0,0 +1,12 @@
++reset
++
++
++
++FAIL CSS :open for <input type=date> assert_false: Should not match :open after closing the picker. expected false got true
++FAIL CSS :open for <input type=datetime-local> assert_false: Should not match :open after closing the picker. expected false got true
++FAIL CSS :open for <input type=week> assert_true: Should match :open after opening the picker. expected true got false
++FAIL CSS :open for <input type=month> assert_false: Should not match :open after closing the picker. expected false got true
++FAIL CSS :open for <input type=time> assert_false: Should not match :open after closing the picker. expected false got true
++FAIL CSS :open for <input type=color> assert_false: Should not match :open after closing the picker. expected false got true
++FAIL CSS :open for <input type=text list=datalist> assert_true: Should match :open after opening the list. expected true got false
++
+diff --git a/Source/WebCore/html/BaseDateAndTimeInputType.cpp b/Source/WebCore/html/BaseDateAndTimeInputType.cpp
+index 1ca115fed9..cebb434121 100644
+--- a/Source/WebCore/html/BaseDateAndTimeInputType.cpp
++++ b/Source/WebCore/html/BaseDateAndTimeInputType.cpp
+@@ -369,7 +369,8 @@ void BaseDateAndTimeInputType::showPicker()
+ #endif
+ 
+     if (auto* chrome = this->chrome()) {
+-        m_dateTimeChooser = chrome->createDateTimeChooser(*this);
++        if (!m_dateTimeChooser)
++            m_dateTimeChooser = chrome->createDateTimeChooser(*this);
+         showDateTimeChooser(parameters);
+     }
+ }
+diff --git a/Source/WebCore/html/BaseDateAndTimeInputType.h b/Source/WebCore/html/BaseDateAndTimeInputType.h
+index 2c6920a377..c9290d73ad 100644
+--- a/Source/WebCore/html/BaseDateAndTimeInputType.h
++++ b/Source/WebCore/html/BaseDateAndTimeInputType.h
+@@ -48,7 +48,6 @@ struct DateTimeChooserParameters;
+ // A super class of date, datetime, datetime-local, month, time, and week types.
+ class BaseDateAndTimeInputType : public InputType, public DateTimeChooserClient, private DateTimeEditElementEditControlOwner {
+     WTF_MAKE_TZONE_ALLOCATED(BaseDateAndTimeInputType);
+-    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(BaseDateAndTimeInputType);
+ public:
+     bool typeMismatchFor(StringView) const final;
+     bool valueMissing(StringView) const final;
+@@ -144,7 +143,12 @@ private:
+     void didReceiveSpaceKeyFromControl() final;
+     bool isEditControlOwnerDisabled() const final;
+     bool isEditControlOwnerReadOnly() const final;
++#if PLATFORM(WPE)
++    // The application shows the chooser, so the web view can lose the focus to it at any time while it is open.
++    bool didEditControlOwnerTransferFocusToPicker() final { return m_popupIsVisible; }
++#else
+     bool didEditControlOwnerTransferFocusToPicker() final { return m_didTransferFocusToPicker; }
++#endif
+     void didSuppressBlurDueToPickerFocusTransfer() final { m_didTransferFocusToPicker = false; }
+     AtomString localeIdentifier() const final;
+ 
+diff --git a/Source/WebCore/html/DateInputType.h b/Source/WebCore/html/DateInputType.h
+index 2f0b7eff06..b2fc1f7cd3 100644
+--- a/Source/WebCore/html/DateInputType.h
++++ b/Source/WebCore/html/DateInputType.h
+@@ -37,7 +37,6 @@ namespace WebCore {
+ 
+ class DateInputType final : public BaseDateAndTimeInputType {
+     WTF_MAKE_TZONE_ALLOCATED(DateInputType);
+-    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(DateInputType);
+ public:
+     static Ref<DateInputType> create(HTMLInputElement& element)
+     {
+diff --git a/Source/WebCore/html/DateTimeLocalInputType.h b/Source/WebCore/html/DateTimeLocalInputType.h
+index 6b6616095d..5e52760fc8 100644
+--- a/Source/WebCore/html/DateTimeLocalInputType.h
++++ b/Source/WebCore/html/DateTimeLocalInputType.h
+@@ -37,7 +37,6 @@ namespace WebCore {
+ 
+ class DateTimeLocalInputType final : public BaseDateAndTimeInputType {
+     WTF_MAKE_TZONE_ALLOCATED(DateTimeLocalInputType);
+-    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(DateTimeLocalInputType);
+ public:
+     static Ref<DateTimeLocalInputType> create(HTMLInputElement& element)
+     {
+diff --git a/Source/WebCore/html/MonthInputType.cpp b/Source/WebCore/html/MonthInputType.cpp
+index d28d814bfb..455155e232 100644
+--- a/Source/WebCore/html/MonthInputType.cpp
++++ b/Source/WebCore/html/MonthInputType.cpp
+@@ -135,6 +135,7 @@ std::optional<DateComponents> MonthInputType::setMillisecondToDateComponents(dou
+     return DateComponents::fromMonthsSinceEpoch(value);
+ }
+ 
++#if !PLATFORM(WPE)
+ void MonthInputType::handleDOMActivateEvent(Event&)
+ {
+ }
+@@ -142,6 +143,7 @@ void MonthInputType::handleDOMActivateEvent(Event&)
+ void MonthInputType::showPicker()
+ {
+ }
++#endif
+ 
+ bool MonthInputType::isValidFormat(OptionSet<DateTimeFormatValidationResults> results) const
+ {
+diff --git a/Source/WebCore/html/MonthInputType.h b/Source/WebCore/html/MonthInputType.h
+index d9eeaba6fb..84b9ebd591 100644
+--- a/Source/WebCore/html/MonthInputType.h
++++ b/Source/WebCore/html/MonthInputType.h
+@@ -37,7 +37,6 @@ namespace WebCore {
+ 
+ class MonthInputType final : public BaseDateAndTimeInputType {
+     WTF_MAKE_TZONE_ALLOCATED(MonthInputType);
+-    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(MonthInputType);
+ public:
+     static Ref<MonthInputType> create(HTMLInputElement& element)
+     {
+@@ -59,8 +58,11 @@ private:
+     StepRange createStepRange(AnyStepHandling) const final;
+     std::optional<DateComponents> parseToDateComponents(StringView) const final;
+     std::optional<DateComponents> setMillisecondToDateComponents(double) const final;
++#if !PLATFORM(WPE)
++    // Only WPE has a DateTimeChooser for this type.
+     void handleDOMActivateEvent(Event&) final;
+     void showPicker() final;
++#endif
+ 
+     bool isValidFormat(OptionSet<DateTimeFormatValidationResults>) const final;
+     String formatDateTimeFieldsState(const DateTimeFieldsState&) const final;
+diff --git a/Source/WebCore/html/TimeInputType.cpp b/Source/WebCore/html/TimeInputType.cpp
+index f9843211a8..58ad06ec97 100644
+--- a/Source/WebCore/html/TimeInputType.cpp
++++ b/Source/WebCore/html/TimeInputType.cpp
+@@ -110,6 +110,7 @@ std::optional<DateComponents> TimeInputType::setMillisecondToDateComponents(doub
+     return DateComponents::fromMillisecondsSinceMidnight(value);
+ }
+ 
++#if !PLATFORM(WPE)
+ void TimeInputType::handleDOMActivateEvent(Event&)
+ {
+ }
+@@ -117,6 +118,7 @@ void TimeInputType::handleDOMActivateEvent(Event&)
+ void TimeInputType::showPicker()
+ {
+ }
++#endif
+ 
+ bool TimeInputType::isValidFormat(OptionSet<DateTimeFormatValidationResults> results) const
+ {
+diff --git a/Source/WebCore/html/TimeInputType.h b/Source/WebCore/html/TimeInputType.h
+index 566462507c..7d394ed5a5 100644
+--- a/Source/WebCore/html/TimeInputType.h
++++ b/Source/WebCore/html/TimeInputType.h
+@@ -37,7 +37,6 @@ namespace WebCore {
+ 
+ class TimeInputType final : public BaseDateAndTimeInputType {
+     WTF_MAKE_TZONE_ALLOCATED(TimeInputType);
+-    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(TimeInputType);
+ public:
+     static Ref<TimeInputType> create(HTMLInputElement& element)
+     {
+@@ -53,8 +52,11 @@ private:
+     StepRange createStepRange(AnyStepHandling) const final;
+     std::optional<DateComponents> parseToDateComponents(StringView) const final;
+     std::optional<DateComponents> setMillisecondToDateComponents(double) const final;
++#if !PLATFORM(WPE)
++    // Only WPE has a DateTimeChooser for this type.
+     void handleDOMActivateEvent(Event&) final;
+     void showPicker() final;
++#endif
+ 
+     bool isValidFormat(OptionSet<DateTimeFormatValidationResults>) const final;
+     String formatDateTimeFieldsState(const DateTimeFieldsState&) const final;
+diff --git a/Source/WebCore/html/WeekInputType.h b/Source/WebCore/html/WeekInputType.h
+index 31c0a9e4c0..bf35a459d6 100644
+--- a/Source/WebCore/html/WeekInputType.h
++++ b/Source/WebCore/html/WeekInputType.h
+@@ -37,7 +37,6 @@ namespace WebCore {
+ 
+ class WeekInputType final : public BaseDateAndTimeInputType {
+     WTF_MAKE_TZONE_ALLOCATED(WeekInputType);
+-    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(WeekInputType);
+ public:
+     static Ref<WeekInputType> create(HTMLInputElement& element)
+     {
+diff --git a/Source/WebCore/platform/DateTimeChooser.h b/Source/WebCore/platform/DateTimeChooser.h
+index 12da6a86a8..60c537743f 100644
+--- a/Source/WebCore/platform/DateTimeChooser.h
++++ b/Source/WebCore/platform/DateTimeChooser.h
+@@ -31,13 +31,18 @@
+ #pragma once
+ 
+ #include <wtf/AbstractRefCountedAndCanMakeWeakPtr.h>
++#include <wtf/ObjectIdentifier.h>
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/WeakPtr.h>
+ 
+ namespace WebCore {
+ 
++struct DateTimeChooserIdentifierType;
+ struct DateTimeChooserParameters;
+ 
++// Identifies one opening of a chooser, from when it shows until it ends.
++using DateTimeChooserIdentifier = ObjectIdentifier<DateTimeChooserIdentifierType>;
++
+ class DateTimeChooser : public AbstractRefCountedAndCanMakeWeakPtr<DateTimeChooser> {
+     WTF_MAKE_TZONE_ALLOCATED_INLINE(DateTimeChooser);
+ public:
+diff --git a/Source/WebCore/platform/DateTimeChooserClient.h b/Source/WebCore/platform/DateTimeChooserClient.h
+index 52241a0b14..16e0d81266 100644
+--- a/Source/WebCore/platform/DateTimeChooserClient.h
++++ b/Source/WebCore/platform/DateTimeChooserClient.h
+@@ -30,14 +30,11 @@
+ 
+ #pragma once
+ 
+-#include <wtf/CheckedPtr.h>
+-#include <wtf/FastMalloc.h>
++#include <wtf/AbstractRefCountedAndCanMakeWeakPtr.h>
+ 
+ namespace WebCore {
+ 
+-class DateTimeChooserClient : public CanMakeCheckedPtr<DateTimeChooserClient> {
+-    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(DateTimeChooserClient);
+-    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(DateTimeChooserClient);
++class DateTimeChooserClient : public AbstractRefCountedAndCanMakeWeakPtr<DateTimeChooserClient> {
+ public:
+     virtual ~DateTimeChooserClient() = default;
+ 
+diff --git a/Source/WebKit/PlatformWPE.cmake b/Source/WebKit/PlatformWPE.cmake
+index d4af834cb1..fabe629e34 100644
+--- a/Source/WebKit/PlatformWPE.cmake
++++ b/Source/WebKit/PlatformWPE.cmake
+@@ -180,6 +180,7 @@ set(WPE_API_HEADER_TEMPLATES
+     ${WEBKIT_DIR}/UIProcess/API/glib/WebKitContextMenuActions.h.in
+     ${WEBKIT_DIR}/UIProcess/API/glib/WebKitContextMenuItem.h.in
+     ${WEBKIT_DIR}/UIProcess/API/glib/WebKitCookieManager.h.in
++    ${WEBKIT_DIR}/UIProcess/API/glib/WebKitDateTimeChooserRequest.h.in
+     ${WEBKIT_DIR}/UIProcess/API/glib/WebKitDefines.h.in
+     ${WEBKIT_DIR}/UIProcess/API/glib/WebKitDeviceInfoPermissionRequest.h.in
+     ${WEBKIT_DIR}/UIProcess/API/glib/WebKitDownload.h.in
+diff --git a/Source/WebKit/Scripts/webkit/messages.py b/Source/WebKit/Scripts/webkit/messages.py
+index aaeb03d3a5..e78d6d9eee 100644
+--- a/Source/WebKit/Scripts/webkit/messages.py
++++ b/Source/WebKit/Scripts/webkit/messages.py
+@@ -547,6 +547,7 @@ def serialized_identifiers():
+         'WebCore::BackgroundFetchRecordIdentifier',
+         'WebCore::BrowsingContextGroupIdentifier',
+         'WebCore::DOMCacheIdentifierID',
++        'WebCore::DateTimeChooserIdentifier',
+         'WebCore::DebuggerPauseSessionIdentifier',
+         'WebCore::DictationContext',
+         'WebCore::NodeIdentifier',
+@@ -1701,6 +1702,7 @@ def headers_for_type(type, for_implementation_file=False):
+         'WebCore::DOMCacheEngine::RemoveCacheIdentifierOrError': ['<WebCore/DOMCacheEngine.h>'],
+         'WebCore::DOMPasteAccessCategory': ['<WebCore/DOMPasteAccess.h>'],
+         'WebCore::DOMPasteAccessResponse': ['<WebCore/DOMPasteAccess.h>'],
++        'WebCore::DateTimeChooserIdentifier': ['<WebCore/DateTimeChooser.h>'],
+         'WebCore::DragApplicationFlags': ['<WebCore/DragData.h>'],
+         'WebCore::DragEventTargetData': ['<WebCore/DragEventTargetData.h>'],
+         'WebCore::DragHandlingMethod': ['<WebCore/DragActions.h>'],
+diff --git a/Source/WebKit/Scripts/webkit/tests/MessageArgumentDescriptions.cpp b/Source/WebKit/Scripts/webkit/tests/MessageArgumentDescriptions.cpp
+index d1a47963b9..9c91e34e2e 100644
+--- a/Source/WebKit/Scripts/webkit/tests/MessageArgumentDescriptions.cpp
++++ b/Source/WebKit/Scripts/webkit/tests/MessageArgumentDescriptions.cpp
+@@ -587,6 +587,7 @@ Vector<ASCIILiteral> serializedIdentifiers()
+         "WebCore::BackgroundFetchRecordIdentifier"_s,
+         "WebCore::BrowsingContextGroupIdentifier"_s,
+         "WebCore::DOMCacheIdentifierID"_s,
++        "WebCore::DateTimeChooserIdentifier"_s,
+         "WebCore::DebuggerPauseSessionIdentifier"_s,
+         "WebCore::DictationContext"_s,
+         "WebCore::NodeIdentifier"_s,
+diff --git a/Source/WebKit/Shared/WTFArgumentCoders.serialization.in b/Source/WebKit/Shared/WTFArgumentCoders.serialization.in
+index 1bdb2b4e25..86fce10cd0 100644
+--- a/Source/WebKit/Shared/WTFArgumentCoders.serialization.in
++++ b/Source/WebKit/Shared/WTFArgumentCoders.serialization.in
+@@ -125,6 +125,7 @@ template: struct WebCore::AttributedStringTextTableIDType
+ template: struct WebCore::BackForwardFrameItemIdentifierType
+ template: struct WebCore::BackForwardItemIdentifierType
+ template: struct WebCore::BrowsingContextGroupIdentifierType
++template: struct WebCore::DateTimeChooserIdentifierType
+ template: struct WebCore::DebuggerPauseSessionIdentifierType
+ template: struct WebCore::DictationContextType
+ template: struct WebCore::FrameIdentifierType
+diff --git a/Source/WebKit/SourcesWPE.txt b/Source/WebKit/SourcesWPE.txt
+index ddf3f4c363..6254c308a9 100644
+--- a/Source/WebKit/SourcesWPE.txt
++++ b/Source/WebKit/SourcesWPE.txt
+@@ -151,6 +151,7 @@ UIProcess/API/glib/WebKitColorChooserRequest.cpp @no-unify
+ UIProcess/API/glib/WebKitContextMenuClient.cpp @no-unify
+ UIProcess/API/glib/WebKitCookieManager.cpp @no-unify
+ UIProcess/API/glib/WebKitCredential.cpp @no-unify
++UIProcess/API/glib/WebKitDateTimeChooserRequest.cpp @no-unify
+ UIProcess/API/glib/WebKitDeviceInfoPermissionRequest.cpp @no-unify
+ UIProcess/API/glib/WebKitDownload.cpp @no-unify
+ UIProcess/API/glib/WebKitDownloadClient.cpp @no-unify
+@@ -229,6 +230,7 @@ UIProcess/API/wpe/InputMethodFilterWPE.cpp @no-unify
+ UIProcess/API/wpe/PageClientImpl.cpp @no-unify
+ UIProcess/API/wpe/WebKitColor.cpp @no-unify
+ UIProcess/API/wpe/WebKitColorChooser.cpp @no-unify
++UIProcess/API/wpe/WebKitDateTimeChooser.cpp @no-unify
+ UIProcess/API/wpe/WebKitInputMethodContextWPE.cpp @no-unify
+ UIProcess/API/wpe/WebKitInputMethodContextImplWPE.cpp @no-unify
+ UIProcess/API/wpe/WebKitPopupMenu.cpp @no-unify
+diff --git a/Source/WebKit/UIProcess/API/glib/WebKitAutocleanups.h.in b/Source/WebKit/UIProcess/API/glib/WebKitAutocleanups.h.in
+index d9d0a1ec22..1ef8855473 100644
+--- a/Source/WebKit/UIProcess/API/glib/WebKitAutocleanups.h.in
++++ b/Source/WebKit/UIProcess/API/glib/WebKitAutocleanups.h.in
+@@ -39,6 +39,9 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC (WebKitColorChooserRequest, g_object_unref)
+ G_DEFINE_AUTOPTR_CLEANUP_FUNC (WebKitContextMenu, g_object_unref)
+ G_DEFINE_AUTOPTR_CLEANUP_FUNC (WebKitContextMenuItem, g_object_unref)
+ G_DEFINE_AUTOPTR_CLEANUP_FUNC (WebKitCookieManager, g_object_unref)
++#if PLATFORM(WPE)
++G_DEFINE_AUTOPTR_CLEANUP_FUNC (WebKitDateTimeChooserRequest, g_object_unref)
++#endif
+ G_DEFINE_AUTOPTR_CLEANUP_FUNC (WebKitDownload, g_object_unref)
+ G_DEFINE_AUTOPTR_CLEANUP_FUNC (WebKitEditorState, g_object_unref)
+ G_DEFINE_AUTOPTR_CLEANUP_FUNC (WebKitFaviconDatabase, g_object_unref)
+diff --git a/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequest.cpp b/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequest.cpp
+new file mode 100644
+index 0000000000..d1e2c48b9e
+--- /dev/null
++++ b/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequest.cpp
+@@ -0,0 +1,527 @@
++/*
++ * Copyright (C) 2026 Igalia S.L.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public License
++ * along with this library; see the file COPYING.LIB.  If not, write to
++ * the Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++#include "config.h"
++#include "WebKitDateTimeChooserRequest.h"
++
++#include "WebKitDateTimeChooserRequestPrivate.h"
++#include <WebCore/DateComponents.h>
++#include <WebCore/DateTimeChooserParameters.h>
++#include <wtf/glib/WTFGType.h>
++#include <wtf/text/CString.h>
++
++/**
++ * WebKitDateTimeChooserRequest:
++ * @See_also: [class@WebView]
++ *
++ * A request to open a date or time chooser.
++ *
++ * Whenever the user interacts with an <input /> HTML element of type `date`,
++ * `datetime-local`, `month` or `time`, WebKit will need to show a dialog to
++ * choose a value. WebKit will fire the
++ * [signal@WebView::run-date-time-chooser] signal with a
++ * [class@DateTimeChooserRequest] object, which will allow the client
++ * application to inspect the details of the request, to select a value and to
++ * cancel the request, in case nothing was selected.
++ *
++ * All values are strings in the format that the element has in HTML, see
++ * #WebKitDateTimeInputType.
++ *
++ * WPE does not provide a default date or time chooser, so applications must
++ * provide their own.
++ *
++ * Since: 2.56
++ */
++
++enum {
++    PROP_0,
++    PROP_VALUE,
++    N_PROPERTIES,
++};
++
++static std::array<GParamSpec*, N_PROPERTIES> sObjProperties;
++
++enum {
++    FINISHED,
++
++    LAST_SIGNAL
++};
++
++static std::array<unsigned, LAST_SIGNAL> signals;
++
++// What the element allows. A request lasts while these stay the same. The precision and the rectangle are not here,
++// since the first depends on the value and the second changes when the page moves the element.
++struct InputConstraints {
++    WebKitDateTimeInputType inputType;
++    UTF8CString minimum;
++    UTF8CString maximum;
++    UTF8CString stepBase;
++    double step;
++    bool isRequired;
++
++    friend bool operator==(const InputConstraints&, const InputConstraints&) = default;
++};
++
++struct _WebKitDateTimeChooserRequestPrivate {
++    InputConstraints constraints;
++    WebKitDateTimePrecision precision;
++    UTF8CString value;
++    WebCore::IntRect elementRect;
++    std::optional<String> selectedValue;
++    bool isFinished;
++};
++
++WEBKIT_DEFINE_FINAL_TYPE(WebKitDateTimeChooserRequest, webkit_date_time_chooser_request, G_TYPE_OBJECT, GObject)
++
++static void webkitDateTimeChooserRequestFinish(WebKitDateTimeChooserRequest* request)
++{
++    if (request->priv->isFinished)
++        return;
++
++    request->priv->isFinished = true;
++    g_signal_emit(request, signals[FINISHED], 0);
++}
++
++static void webkitDateTimeChooserRequestDispose(GObject* object)
++{
++    webkitDateTimeChooserRequestFinish(WEBKIT_DATE_TIME_CHOOSER_REQUEST(object));
++
++    G_OBJECT_CLASS(webkit_date_time_chooser_request_parent_class)->dispose(object);
++}
++
++static void webkitDateTimeChooserRequestGetProperty(GObject* object, guint propertyID, GValue* value, GParamSpec* paramSpec)
++{
++    WebKitDateTimeChooserRequest* request = WEBKIT_DATE_TIME_CHOOSER_REQUEST(object);
++
++    switch (propertyID) {
++    case PROP_VALUE:
++        g_value_set_string(value, webkit_date_time_chooser_request_get_value(request));
++        break;
++    default:
++        G_OBJECT_WARN_INVALID_PROPERTY_ID(object, propertyID, paramSpec);
++    }
++}
++
++static void webkit_date_time_chooser_request_class_init(WebKitDateTimeChooserRequestClass* requestClass)
++{
++    GObjectClass* objectClass = G_OBJECT_CLASS(requestClass);
++    objectClass->dispose = webkitDateTimeChooserRequestDispose;
++    objectClass->get_property = webkitDateTimeChooserRequestGetProperty;
++
++    /**
++     * WebKitDateTimeChooserRequest:value:
++     *
++     * The current value of the input element, or an empty string if it has none.
++     *
++     * Since: 2.56
++     */
++    sObjProperties[PROP_VALUE] =
++        g_param_spec_string("value",
++            nullptr, nullptr,
++            "",
++            WEBKIT_PARAM_READABLE);
++
++    g_object_class_install_properties(objectClass, N_PROPERTIES, sObjProperties.data());
++
++    /**
++     * WebKitDateTimeChooserRequest::finished:
++     * @request: the [class@DateTimeChooserRequest] on which the signal is emitted
++     *
++     * Emitted when the @request finishes. This signal can be emitted because the
++     * user completed the @request calling [method@DateTimeChooserRequest.select_value],
++     * or cancelled it with [method@DateTimeChooserRequest.cancel] or because the
++     * input element lost the focus, is removed from the DOM or another input element
++     * asks for a date or time.
++     *
++     * Since: 2.56
++     */
++    signals[FINISHED] =
++        g_signal_new(
++            "finished",
++            G_TYPE_FROM_CLASS(requestClass),
++            G_SIGNAL_RUN_LAST,
++            0, 0,
++            nullptr,
++            g_cclosure_marshal_VOID__VOID,
++            G_TYPE_NONE, 0);
++}
++
++/**
++ * webkit_date_time_chooser_request_get_input_type:
++ * @request: a [class@DateTimeChooserRequest]
++ *
++ * Gets what the input element takes.
++ *
++ * It also tells the format of the values of @request, which is the one that
++ * the element has in HTML.
++ *
++ * Returns: a #WebKitDateTimeInputType
++ *
++ * Since: 2.56
++ */
++WebKitDateTimeInputType webkit_date_time_chooser_request_get_input_type(WebKitDateTimeChooserRequest* request)
++{
++    g_return_val_if_fail(WEBKIT_IS_DATE_TIME_CHOOSER_REQUEST(request), WEBKIT_DATE_TIME_INPUT_TYPE_DATE);
++
++    return request->priv->constraints.inputType;
++}
++
++/**
++ * webkit_date_time_chooser_request_get_value:
++ * @request: a [class@DateTimeChooserRequest]
++ *
++ * Gets the current value of the input element.
++ *
++ * It changes while the request is open if the user edits the element. The
++ * other details of @request never change.
++ *
++ * Returns: the value, or an empty string if the element has none
++ *
++ * Since: 2.56
++ */
++const gchar* webkit_date_time_chooser_request_get_value(WebKitDateTimeChooserRequest* request)
++{
++    g_return_val_if_fail(WEBKIT_IS_DATE_TIME_CHOOSER_REQUEST(request), nullptr);
++
++    return request->priv->value.legacyCStringPointer();
++}
++
++/**
++ * webkit_date_time_chooser_request_get_minimum:
++ * @request: a [class@DateTimeChooserRequest]
++ *
++ * Gets the first value that the input element allows.
++ *
++ * The minimum of a time can be later than its maximum. The element then
++ * allows the times from the minimum to midnight, and from midnight to the
++ * maximum.
++ *
++ * Returns: (nullable): the minimum value, or %NULL if the element has none
++ *
++ * Since: 2.56
++ */
++const gchar* webkit_date_time_chooser_request_get_minimum(WebKitDateTimeChooserRequest* request)
++{
++    g_return_val_if_fail(WEBKIT_IS_DATE_TIME_CHOOSER_REQUEST(request), nullptr);
++
++    return request->priv->constraints.minimum.legacyCStringPointer();
++}
++
++/**
++ * webkit_date_time_chooser_request_get_maximum:
++ * @request: a [class@DateTimeChooserRequest]
++ *
++ * Gets the last value that the input element allows.
++ *
++ * See webkit_date_time_chooser_request_get_minimum() for times.
++ *
++ * Returns: (nullable): the maximum value, or %NULL if the element has none
++ *
++ * Since: 2.56
++ */
++const gchar* webkit_date_time_chooser_request_get_maximum(WebKitDateTimeChooserRequest* request)
++{
++    g_return_val_if_fail(WEBKIT_IS_DATE_TIME_CHOOSER_REQUEST(request), nullptr);
++
++    return request->priv->constraints.maximum.legacyCStringPointer();
++}
++
++/**
++ * webkit_date_time_chooser_request_get_step:
++ * @request: a [class@DateTimeChooserRequest]
++ *
++ * Gets the distance between the values that the input element allows.
++ *
++ * Values are counted from webkit_date_time_chooser_request_get_step_base().
++ * The unit is a day for dates, a month for months, and a second for times and
++ * for dates with a time. An element that allows any
++ * value has the smallest step of its type.
++ *
++ * Returns: the step
++ *
++ * Since: 2.56
++ */
++gdouble webkit_date_time_chooser_request_get_step(WebKitDateTimeChooserRequest* request)
++{
++    g_return_val_if_fail(WEBKIT_IS_DATE_TIME_CHOOSER_REQUEST(request), 1);
++
++    return request->priv->constraints.step;
++}
++
++/**
++ * webkit_date_time_chooser_request_get_step_base:
++ * @request: a [class@DateTimeChooserRequest]
++ *
++ * Gets the value from which the steps of the input element are counted.
++ *
++ * Returns: the step base
++ *
++ * Since: 2.56
++ */
++const gchar* webkit_date_time_chooser_request_get_step_base(WebKitDateTimeChooserRequest* request)
++{
++    g_return_val_if_fail(WEBKIT_IS_DATE_TIME_CHOOSER_REQUEST(request), nullptr);
++
++    return request->priv->constraints.stepBase.legacyCStringPointer();
++}
++
++/**
++ * webkit_date_time_chooser_request_get_precision:
++ * @request: a [class@DateTimeChooserRequest]
++ *
++ * Gets the parts of a time that the input element shows.
++ *
++ * Only times, and dates with a time, can have more than minutes.
++ *
++ * Returns: a #WebKitDateTimePrecision
++ *
++ * Since: 2.56
++ */
++WebKitDateTimePrecision webkit_date_time_chooser_request_get_precision(WebKitDateTimeChooserRequest* request)
++{
++    g_return_val_if_fail(WEBKIT_IS_DATE_TIME_CHOOSER_REQUEST(request), WEBKIT_DATE_TIME_PRECISION_MINUTE);
++
++    return request->priv->precision;
++}
++
++/**
++ * webkit_date_time_chooser_request_get_required:
++ * @request: a [class@DateTimeChooserRequest]
++ *
++ * Gets whether the input element must have a value to submit its form.
++ *
++ * Applications can use it to not offer to clear the element.
++ *
++ * Returns: %TRUE if the element must have a value, or %FALSE otherwise
++ *
++ * Since: 2.56
++ */
++gboolean webkit_date_time_chooser_request_get_required(WebKitDateTimeChooserRequest* request)
++{
++    g_return_val_if_fail(WEBKIT_IS_DATE_TIME_CHOOSER_REQUEST(request), FALSE);
++
++    return request->priv->constraints.isRequired;
++}
++
++/**
++ * webkit_date_time_chooser_request_get_element_rectangle:
++ * @request: a [class@DateTimeChooserRequest]
++ * @rect: (out): a [struct@Rectangle] to fill in with the element area
++ *
++ * Gets the bounding box of the input element when it asked for the chooser. It
++ * does not change if the element moves later.
++ *
++ * Since: 2.56
++ */
++void webkit_date_time_chooser_request_get_element_rectangle(WebKitDateTimeChooserRequest* request, WebKitRectangle* rect)
++{
++    g_return_if_fail(WEBKIT_IS_DATE_TIME_CHOOSER_REQUEST(request));
++    g_return_if_fail(rect);
++
++    const auto& elementRect = request->priv->elementRect;
++    *rect = { elementRect.x(), elementRect.y(), elementRect.width(), elementRect.height() };
++}
++
++static std::optional<WebCore::DateComponents> parseValue(WebKitDateTimeInputType inputType, const String& value)
++{
++    switch (inputType) {
++    case WEBKIT_DATE_TIME_INPUT_TYPE_DATE:
++        return WebCore::DateComponents::fromParsingDate(value);
++    case WEBKIT_DATE_TIME_INPUT_TYPE_DATETIME_LOCAL:
++        return WebCore::DateComponents::fromParsingDateTimeLocal(value);
++    case WEBKIT_DATE_TIME_INPUT_TYPE_MONTH:
++        return WebCore::DateComponents::fromParsingMonth(value);
++    case WEBKIT_DATE_TIME_INPUT_TYPE_TIME:
++        return WebCore::DateComponents::fromParsingTime(value);
++    }
++
++    RELEASE_ASSERT_NOT_REACHED();
++}
++
++/**
++ * webkit_date_time_chooser_request_select_value:
++ * @request: a [class@DateTimeChooserRequest]
++ * @value: (nullable): the value for the input element, or %NULL or an empty string to clear it
++ *
++ * Finishes @request and the input element changes to use @value.
++ *
++ * A @value that is not in the format of the input element is refused, and
++ * @request goes on. The limits and the step of the element are not checked: as
++ * when the user types the value, the page can tell that it is not allowed.
++ *
++ * The [signal@DateTimeChooserRequest::finished] signal is emitted to notify
++ * that the request has finished.
++ *
++ * Returns: %TRUE if @value was selected, or %FALSE if it was refused or
++ *   @request had already finished
++ *
++ * Since: 2.56
++ */
++gboolean webkit_date_time_chooser_request_select_value(WebKitDateTimeChooserRequest* request, const gchar* value)
++{
++    g_return_val_if_fail(WEBKIT_IS_DATE_TIME_CHOOSER_REQUEST(request), FALSE);
++
++    if (request->priv->isFinished)
++        return FALSE;
++
++    auto selectedValue = value ? String::fromUTF8(value) : emptyString();
++    if (selectedValue.isNull() || (!selectedValue.isEmpty() && !parseValue(request->priv->constraints.inputType, selectedValue)))
++        return FALSE;
++
++    request->priv->selectedValue = WTF::move(selectedValue);
++    webkitDateTimeChooserRequestFinish(request);
++    return TRUE;
++}
++
++/**
++ * webkit_date_time_chooser_request_cancel:
++ * @request: a [class@DateTimeChooserRequest]
++ *
++ * Cancels @request and the input element keeps its value.
++ *
++ * The [signal@DateTimeChooserRequest::finished] signal is emitted to notify
++ * that the request has finished.
++ *
++ * Since: 2.56
++ */
++void webkit_date_time_chooser_request_cancel(WebKitDateTimeChooserRequest* request)
++{
++    g_return_if_fail(WEBKIT_IS_DATE_TIME_CHOOSER_REQUEST(request));
++
++    webkitDateTimeChooserRequestFinish(request);
++}
++
++static WebKitDateTimeInputType toInputType(const AtomString& type)
++{
++    if (type == "datetime-local"_s)
++        return WEBKIT_DATE_TIME_INPUT_TYPE_DATETIME_LOCAL;
++    if (type == "month"_s)
++        return WEBKIT_DATE_TIME_INPUT_TYPE_MONTH;
++    if (type == "time"_s)
++        return WEBKIT_DATE_TIME_INPUT_TYPE_TIME;
++    ASSERT(type == "date"_s);
++    return WEBKIT_DATE_TIME_INPUT_TYPE_DATE;
++}
++
++// WebCore counts months from January 1970 for the month type, milliseconds from midnight for the time type, and
++// milliseconds from the epoch for the others.
++static UTF8CString serializeNumber(WebKitDateTimeInputType inputType, double number)
++{
++    auto components = [&] {
++        switch (inputType) {
++        case WEBKIT_DATE_TIME_INPUT_TYPE_DATE:
++            return WebCore::DateComponents::fromMillisecondsSinceEpochForDate(number);
++        case WEBKIT_DATE_TIME_INPUT_TYPE_DATETIME_LOCAL:
++            return WebCore::DateComponents::fromMillisecondsSinceEpochForDateTimeLocal(number);
++        case WEBKIT_DATE_TIME_INPUT_TYPE_MONTH:
++            return WebCore::DateComponents::fromMonthsSinceEpoch(number);
++        case WEBKIT_DATE_TIME_INPUT_TYPE_TIME:
++            return WebCore::DateComponents::fromMillisecondsSinceMidnight(number);
++        }
++        RELEASE_ASSERT_NOT_REACHED();
++    }();
++    return components ? makeUTF8CString(components->toString()) : UTF8CString();
++}
++
++struct InputTypeTraits {
++    double minimum;
++    double maximum;
++    double stepUnit;
++    double smallestStep;
++};
++
++static InputTypeTraits inputTypeTraits(WebKitDateTimeInputType inputType)
++{
++    static constexpr double msPerSecond = 1000;
++    static constexpr double msPerDay = 24 * 60 * 60 * msPerSecond;
++
++    switch (inputType) {
++    case WEBKIT_DATE_TIME_INPUT_TYPE_DATE:
++        return { WebCore::DateComponents::minimumDate(), WebCore::DateComponents::maximumDate(), msPerDay, 1 };
++    case WEBKIT_DATE_TIME_INPUT_TYPE_DATETIME_LOCAL:
++        return { WebCore::DateComponents::minimumDateTime(), WebCore::DateComponents::maximumDateTime(), msPerSecond, 0.001 };
++    case WEBKIT_DATE_TIME_INPUT_TYPE_MONTH:
++        return { WebCore::DateComponents::minimumMonth(), WebCore::DateComponents::maximumMonth(), 1, 1 };
++    case WEBKIT_DATE_TIME_INPUT_TYPE_TIME:
++        return { WebCore::DateComponents::minimumTime(), WebCore::DateComponents::maximumTime(), msPerSecond, 0.001 };
++    }
++
++    RELEASE_ASSERT_NOT_REACHED();
++}
++
++static WebKitDateTimePrecision toPrecision(WebKitDateTimeInputType inputType, const WebCore::DateTimeChooserParameters& parameters)
++{
++    // WebCore also sets the fields for types without a time, from limits that are not in milliseconds.
++    if (inputType != WEBKIT_DATE_TIME_INPUT_TYPE_TIME && inputType != WEBKIT_DATE_TIME_INPUT_TYPE_DATETIME_LOCAL)
++        return WEBKIT_DATE_TIME_PRECISION_MINUTE;
++    if (parameters.hasMillisecondField)
++        return WEBKIT_DATE_TIME_PRECISION_MILLISECOND;
++    return parameters.hasSecondField ? WEBKIT_DATE_TIME_PRECISION_SECOND : WEBKIT_DATE_TIME_PRECISION_MINUTE;
++}
++
++static UTF8CString currentValue(const WebCore::DateTimeChooserParameters& parameters)
++{
++    return parameters.currentValue.isNull() ? UTF8CString(""_s) : makeUTF8CString(parameters.currentValue);
++}
++
++static InputConstraints inputConstraints(const WebCore::DateTimeChooserParameters& parameters)
++{
++    auto inputType = toInputType(parameters.type);
++    auto traits = inputTypeTraits(inputType);
++    return {
++        .inputType = inputType,
++        // An element without a limit has the limit of its type.
++        .minimum = parameters.minimum == traits.minimum ? UTF8CString() : serializeNumber(inputType, parameters.minimum),
++        .maximum = parameters.maximum == traits.maximum ? UTF8CString() : serializeNumber(inputType, parameters.maximum),
++        .stepBase = serializeNumber(inputType, parameters.stepBase),
++        .step = std::max(parameters.step / traits.stepUnit, traits.smallestStep),
++        .isRequired = parameters.required,
++    };
++}
++
++WebKitDateTimeChooserRequest* webkitDateTimeChooserRequestCreate(const WebCore::DateTimeChooserParameters& parameters)
++{
++    WebKitDateTimeChooserRequest* request = WEBKIT_DATE_TIME_CHOOSER_REQUEST(g_object_new(WEBKIT_TYPE_DATE_TIME_CHOOSER_REQUEST, nullptr));
++    auto* priv = request->priv;
++    priv->constraints = inputConstraints(parameters);
++    priv->precision = toPrecision(priv->constraints.inputType, parameters);
++    priv->elementRect = parameters.anchorRectInMainFrameView;
++    priv->value = currentValue(parameters);
++    return request;
++}
++
++bool webkitDateTimeChooserRequestUpdateValue(WebKitDateTimeChooserRequest* request, const WebCore::DateTimeChooserParameters& parameters)
++{
++    auto* priv = request->priv;
++    if (priv->constraints != inputConstraints(parameters))
++        return false;
++
++    auto value = currentValue(parameters);
++    if (priv->value == value)
++        return true;
++
++    priv->value = WTF::move(value);
++    g_object_notify_by_pspec(G_OBJECT(request), sObjProperties[PROP_VALUE]);
++    return true;
++}
++
++const std::optional<String>& webkitDateTimeChooserRequestGetSelectedValue(WebKitDateTimeChooserRequest* request)
++{
++    return request->priv->selectedValue;
++}
+diff --git a/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequest.h.in b/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequest.h.in
+new file mode 100644
+index 0000000000..f3e4fe5090
+--- /dev/null
++++ b/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequest.h.in
+@@ -0,0 +1,117 @@
++/*
++ * Copyright (C) 2026 Igalia S.L.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public License
++ * along with this library; see the file COPYING.LIB.  If not, write to
++ * the Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++@API_SINGLE_HEADER_CHECK@
++
++#ifndef WebKitDateTimeChooserRequest_h
++#define WebKitDateTimeChooserRequest_h
++
++#include <glib-object.h>
++#include <@API_INCLUDE_PREFIX@/WebKitDefines.h>
++#include <wpe/WebKitRectangle.h>
++
++G_BEGIN_DECLS
++
++#define WEBKIT_TYPE_DATE_TIME_CHOOSER_REQUEST            (webkit_date_time_chooser_request_get_type())
++#if !ENABLE(2022_GLIB_API)
++#define WEBKIT_DATE_TIME_CHOOSER_REQUEST(obj)            (G_TYPE_CHECK_INSTANCE_CAST((obj), WEBKIT_TYPE_DATE_TIME_CHOOSER_REQUEST, WebKitDateTimeChooserRequest))
++#define WEBKIT_IS_DATE_TIME_CHOOSER_REQUEST(obj)         (G_TYPE_CHECK_INSTANCE_TYPE((obj), WEBKIT_TYPE_DATE_TIME_CHOOSER_REQUEST))
++#define WEBKIT_DATE_TIME_CHOOSER_REQUEST_CLASS(klass)    (G_TYPE_CHECK_CLASS_CAST((klass),  WEBKIT_TYPE_DATE_TIME_CHOOSER_REQUEST, WebKitDateTimeChooserRequestClass))
++#define WEBKIT_IS_DATE_TIME_CHOOSER_REQUEST_CLASS(klass) (G_TYPE_CHECK_CLASS_TYPE((klass),  WEBKIT_TYPE_DATE_TIME_CHOOSER_REQUEST))
++#define WEBKIT_DATE_TIME_CHOOSER_REQUEST_GET_CLASS(obj)  (G_TYPE_INSTANCE_GET_CLASS((obj),  WEBKIT_TYPE_DATE_TIME_CHOOSER_REQUEST, WebKitDateTimeChooserRequestClass))
++
++struct _WebKitDateTimeChooserRequestClass {
++    GObjectClass parent_class;
++};
++#endif
++
++/**
++ * WebKitDateTimeInputType:
++ * @WEBKIT_DATE_TIME_INPUT_TYPE_DATE: a date, with values such as `2026-12-22`.
++ * @WEBKIT_DATE_TIME_INPUT_TYPE_DATETIME_LOCAL: a date and time without a time zone, with values such as `2026-12-22T14:30`.
++ * @WEBKIT_DATE_TIME_INPUT_TYPE_MONTH: a month of a year, with values such as `2026-12`.
++ * @WEBKIT_DATE_TIME_INPUT_TYPE_TIME: a time of the day, with values such as `14:30`.
++ *
++ * Enum values used to denote what a date or time input element takes.
++ *
++ * Since: 2.56
++ */
++typedef enum {
++    WEBKIT_DATE_TIME_INPUT_TYPE_DATE,
++    WEBKIT_DATE_TIME_INPUT_TYPE_DATETIME_LOCAL,
++    WEBKIT_DATE_TIME_INPUT_TYPE_MONTH,
++    WEBKIT_DATE_TIME_INPUT_TYPE_TIME
++} WebKitDateTimeInputType;
++
++/**
++ * WebKitDateTimePrecision:
++ * @WEBKIT_DATE_TIME_PRECISION_MINUTE: hours and minutes.
++ * @WEBKIT_DATE_TIME_PRECISION_SECOND: hours, minutes and seconds.
++ * @WEBKIT_DATE_TIME_PRECISION_MILLISECOND: hours, minutes, seconds and milliseconds.
++ *
++ * Enum values used to denote the parts of a time that an input element shows.
++ *
++ * Since: 2.56
++ */
++typedef enum {
++    WEBKIT_DATE_TIME_PRECISION_MINUTE,
++    WEBKIT_DATE_TIME_PRECISION_SECOND,
++    WEBKIT_DATE_TIME_PRECISION_MILLISECOND
++} WebKitDateTimePrecision;
++
++WEBKIT_DECLARE_FINAL_TYPE (WebKitDateTimeChooserRequest, webkit_date_time_chooser_request, WEBKIT, DATE_TIME_CHOOSER_REQUEST, GObject)
++
++WEBKIT_API WebKitDateTimeInputType
++webkit_date_time_chooser_request_get_input_type        (WebKitDateTimeChooserRequest *request);
++
++WEBKIT_API const gchar *
++webkit_date_time_chooser_request_get_value             (WebKitDateTimeChooserRequest *request);
++
++WEBKIT_API const gchar *
++webkit_date_time_chooser_request_get_minimum           (WebKitDateTimeChooserRequest *request);
++
++WEBKIT_API const gchar *
++webkit_date_time_chooser_request_get_maximum           (WebKitDateTimeChooserRequest *request);
++
++WEBKIT_API gdouble
++webkit_date_time_chooser_request_get_step              (WebKitDateTimeChooserRequest *request);
++
++WEBKIT_API const gchar *
++webkit_date_time_chooser_request_get_step_base         (WebKitDateTimeChooserRequest *request);
++
++WEBKIT_API WebKitDateTimePrecision
++webkit_date_time_chooser_request_get_precision         (WebKitDateTimeChooserRequest *request);
++
++WEBKIT_API gboolean
++webkit_date_time_chooser_request_get_required          (WebKitDateTimeChooserRequest *request);
++
++WEBKIT_API void
++webkit_date_time_chooser_request_get_element_rectangle (WebKitDateTimeChooserRequest *request,
++                                                        WebKitRectangle              *rect);
++
++WEBKIT_API gboolean
++webkit_date_time_chooser_request_select_value          (WebKitDateTimeChooserRequest *request,
++                                                        const gchar                  *value);
++
++WEBKIT_API void
++webkit_date_time_chooser_request_cancel                (WebKitDateTimeChooserRequest *request);
++
++G_END_DECLS
++
++#endif
+diff --git a/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequestPrivate.h b/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequestPrivate.h
+new file mode 100644
+index 0000000000..1d445eb817
+--- /dev/null
++++ b/Source/WebKit/UIProcess/API/glib/WebKitDateTimeChooserRequestPrivate.h
+@@ -0,0 +1,33 @@
++/*
++ * Copyright (C) 2026 Igalia S.L.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public License
++ * along with this library; see the file COPYING.LIB.  If not, write to
++ * the Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++#pragma once
++
++#include "WebKitDateTimeChooserRequest.h"
++#include <wtf/text/WTFString.h>
++
++namespace WebCore {
++struct DateTimeChooserParameters;
++}
++
++WebKitDateTimeChooserRequest* webkitDateTimeChooserRequestCreate(const WebCore::DateTimeChooserParameters&);
++// Returns false, and changes nothing, if the parameters differ in more than the value of the element.
++bool webkitDateTimeChooserRequestUpdateValue(WebKitDateTimeChooserRequest*, const WebCore::DateTimeChooserParameters&);
++// The value for the element, or std::nullopt when the request ended without one.
++const std::optional<String>& webkitDateTimeChooserRequestGetSelectedValue(WebKitDateTimeChooserRequest*);
+diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp b/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
+index a165a54335..803dfa7c23 100644
+--- a/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
++++ b/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
+@@ -209,6 +209,9 @@ enum {
+     SHOW_NOTIFICATION,
+ 
+     RUN_COLOR_CHOOSER,
++#if PLATFORM(WPE)
++    RUN_DATE_TIME_CHOOSER,
++#endif
+     SHOW_OPTION_MENU,
+ 
+     USER_MESSAGE_RECEIVED,
+@@ -587,6 +590,11 @@ bool WebKitWebViewClient::runColorChooser(WebKitColorChooserRequest* request)
+     return webkitWebViewEmitRunColorChooser(m_webView, request);
+ }
+ 
++bool WebKitWebViewClient::runDateTimeChooser(WebKitDateTimeChooserRequest* request)
++{
++    return webkitWebViewEmitRunDateTimeChooser(m_webView, request);
++}
++
+ void WebKitWebViewClient::frameDisplayed(WKWPE::View&)
+ {
+     {
+@@ -2746,6 +2754,9 @@ static void webkit_web_view_class_init(WebKitWebViewClass* webViewClass)
+         WEBKIT_TYPE_NOTIFICATION);
+ 
+     signals[RUN_COLOR_CHOOSER] = createRunColorChooserSignal(webViewClass);
++#if PLATFORM(WPE)
++    signals[RUN_DATE_TIME_CHOOSER] = createRunDateTimeChooserSignal(webViewClass);
++#endif
+     signals[SHOW_OPTION_MENU] = createShowOptionMenuSignal(webViewClass);
+ 
+     /**
+@@ -3364,6 +3375,15 @@ bool webkitWebViewEmitRunColorChooser(WebKitWebView* webView, WebKitColorChooser
+     return handled;
+ }
+ 
++#if PLATFORM(WPE)
++bool webkitWebViewEmitRunDateTimeChooser(WebKitWebView* webView, WebKitDateTimeChooserRequest* request)
++{
++    gboolean handled;
++    g_signal_emit(webView, signals[RUN_DATE_TIME_CHOOSER], 0, request, &handled);
++    return handled;
++}
++#endif
++
+ void webkitWebViewSelectionDidChange(WebKitWebView* webView)
+ {
+     if (!webView->priv->editorState)
+diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in b/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in
+index 13335874cc..064356affb 100644
+--- a/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in
++++ b/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in
+@@ -31,6 +31,9 @@
+ #include <@API_INCLUDE_PREFIX@/WebKitBackForwardList.h>
+ #include <@API_INCLUDE_PREFIX@/WebKitColorChooserRequest.h>
+ #include <@API_INCLUDE_PREFIX@/WebKitContextMenu.h>
++#if PLATFORM(WPE)
++#include <@API_INCLUDE_PREFIX@/WebKitDateTimeChooserRequest.h>
++#endif
+ #include <@API_INCLUDE_PREFIX@/WebKitDefines.h>
+ #include <@API_INCLUDE_PREFIX@/WebKitEditorState.h>
+ #include <@API_INCLUDE_PREFIX@/WebKitFileChooserRequest.h>
+@@ -389,6 +392,8 @@ struct _WebKitWebViewClass {
+ #if PLATFORM(WPE)
+     gboolean   (* run_color_chooser)           (WebKitWebView               *web_view,
+                                                 WebKitColorChooserRequest   *request);
++    gboolean   (* run_date_time_chooser)       (WebKitWebView               *web_view,
++                                                WebKitDateTimeChooserRequest *request);
+ #endif
+ 
+ #if ENABLE(2022_GLIB_API)
+@@ -422,9 +427,9 @@ struct _WebKitWebViewClass {
+     void (*_webkit_reserved26) (void);
+     void (*_webkit_reserved27) (void);
+     void (*_webkit_reserved28) (void);
+-    void (*_webkit_reserved29) (void);
+ #if PLATFORM(GTK)
+-    /* WPE has one fewer slot, used by run_color_chooser */
++    /* WPE has two fewer slots, used by run_color_chooser and run_date_time_chooser */
++    void (*_webkit_reserved29) (void);
+     void (*_webkit_reserved30) (void);
+ #endif
+ #endif
+diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebViewPrivate.h b/Source/WebKit/UIProcess/API/glib/WebKitWebViewPrivate.h
+index 77752cc106..dbd37e320e 100644
+--- a/Source/WebKit/UIProcess/API/glib/WebKitWebViewPrivate.h
++++ b/Source/WebKit/UIProcess/API/glib/WebKitWebViewPrivate.h
+@@ -111,6 +111,9 @@ WebKitWebsiteDataManager* webkitWebViewGetWebsiteDataManager(WebKitWebView*);
+ void webkitWebViewPermissionStateQuery(WebKitWebView*, WebKitPermissionStateQuery*);
+ 
+ bool webkitWebViewEmitRunColorChooser(WebKitWebView*, WebKitColorChooserRequest*);
++#if PLATFORM(WPE)
++bool webkitWebViewEmitRunDateTimeChooser(WebKitWebView*, WebKitDateTimeChooserRequest*);
++#endif
+ 
+ void webkitWebViewEmitThemeColorChanged(WebKitWebView*);
+ 
+@@ -135,6 +138,9 @@ void webkitWebViewDeleteSurrounding(WebKitWebView*, int offset, unsigned charact
+ void webkitWebViewSetIsWebProcessResponsive(WebKitWebView*, bool);
+ 
+ guint createRunColorChooserSignal(WebKitWebViewClass*);
++#if PLATFORM(WPE)
++guint createRunDateTimeChooserSignal(WebKitWebViewClass*);
++#endif
+ guint createShowOptionMenuSignal(WebKitWebViewClass*);
+ guint createContextMenuSignal(WebKitWebViewClass*);
+ 
+diff --git a/Source/WebKit/UIProcess/API/glib/webkit.h.in b/Source/WebKit/UIProcess/API/glib/webkit.h.in
+index 20b8ce9c29..ec3a3acb43 100644
+--- a/Source/WebKit/UIProcess/API/glib/webkit.h.in
++++ b/Source/WebKit/UIProcess/API/glib/webkit.h.in
+@@ -52,6 +52,9 @@
+ #include <@API_INCLUDE_PREFIX@/WebKitContextMenuItem.h>
+ #include <@API_INCLUDE_PREFIX@/WebKitCookieManager.h>
+ #include <@API_INCLUDE_PREFIX@/WebKitCredential.h>
++#if PLATFORM(WPE)
++#include <@API_INCLUDE_PREFIX@/WebKitDateTimeChooserRequest.h>
++#endif
+ #include <@API_INCLUDE_PREFIX@/WebKitDefines.h>
+ #include <@API_INCLUDE_PREFIX@/WebKitDeviceInfoPermissionRequest.h>
+ #include <@API_INCLUDE_PREFIX@/WebKitDownload.h>
+diff --git a/Source/WebKit/UIProcess/API/wpe/PageClientImpl.cpp b/Source/WebKit/UIProcess/API/wpe/PageClientImpl.cpp
+index bdc766164e..eb8b28f06a 100644
+--- a/Source/WebKit/UIProcess/API/wpe/PageClientImpl.cpp
++++ b/Source/WebKit/UIProcess/API/wpe/PageClientImpl.cpp
+@@ -42,6 +42,7 @@
+ #include "WebDateTimePicker.h"
+ #include "WebKitClipboardPermissionRequestPrivate.h"
+ #include "WebKitColorChooser.h"
++#include "WebKitDateTimeChooser.h"
+ #include "WebKitPopupMenu.h"
+ #include "WebKitWebViewClient.h"
+ #include <WebCore/ActivityState.h>
+@@ -374,7 +375,9 @@ RefPtr<WebDataListSuggestionsDropdown> PageClientImpl::createDataListSuggestions
+ 
+ RefPtr<WebDateTimePicker> PageClientImpl::createDateTimePicker(WebPageProxy& page)
+ {
+-    return nullptr;
++    if (!m_view.client().isGLibBasedAPI())
++        return nullptr;
++    return WebKitDateTimeChooser::create(m_view, page);
+ }
+ 
+ void PageClientImpl::enterAcceleratedCompositingMode(const LayerTreeContext& context)
+diff --git a/Source/WebKit/UIProcess/API/wpe/WebKitDateTimeChooser.cpp b/Source/WebKit/UIProcess/API/wpe/WebKitDateTimeChooser.cpp
+new file mode 100644
+index 0000000000..8cfe69cf4c
+--- /dev/null
++++ b/Source/WebKit/UIProcess/API/wpe/WebKitDateTimeChooser.cpp
+@@ -0,0 +1,106 @@
++/*
++ * Copyright (C) 2026 Igalia S.L.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public License
++ * along with this library; see the file COPYING.LIB.  If not, write to
++ * the Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++#include "config.h"
++#include "WebKitDateTimeChooser.h"
++
++#include "APIViewClient.h"
++#include "WPEWebView.h"
++#include "WebKitDateTimeChooserRequestPrivate.h"
++#include "WebKitWebViewClient.h"
++#include "WebPageProxy.h"
++#include <WebCore/DateTimeChooserParameters.h>
++
++namespace WebKit {
++using namespace WebCore;
++
++Ref<WebKitDateTimeChooser> WebKitDateTimeChooser::create(WKWPE::View& view, WebPageProxy& page)
++{
++    ASSERT(view.client().isGLibBasedAPI());
++    return adoptRef(*new WebKitDateTimeChooser(view, page));
++}
++
++WebKitDateTimeChooser::WebKitDateTimeChooser(WKWPE::View& view, WebPageProxy& page)
++    : WebDateTimePicker(page)
++    , m_view(view)
++{
++}
++
++WebKitDateTimeChooser::~WebKitDateTimeChooser()
++{
++    dropRequest();
++}
++
++// Ends the request when the page does not wait for it anymore, so that only the application hears of it.
++void WebKitDateTimeChooser::dropRequest()
++{
++    GRefPtr request = std::exchange(m_request, nullptr);
++    if (!request)
++        return;
++
++    g_signal_handlers_disconnect_by_data(request.get(), this);
++    webkit_date_time_chooser_request_cancel(request.get());
++}
++
++void WebKitDateTimeChooser::endPicker()
++{
++    if (GRefPtr request = m_request) {
++        webkit_date_time_chooser_request_cancel(request.get());
++        return;
++    }
++
++    WebDateTimePicker::endPicker();
++}
++
++void WebKitDateTimeChooser::requestFinishedCallback(WebKitDateTimeChooserRequest* request, WebKitDateTimeChooser* chooser)
++{
++    Ref protectedChooser { *chooser };
++    chooser->m_request = nullptr;
++
++    if (RefPtr page = std::exchange(chooser->m_page, nullptr))
++        page->didEndDateTimePicker(webkitDateTimeChooserRequestGetSelectedValue(request));
++}
++
++void WebKitDateTimeChooser::platformShowDateTimePicker(DateTimeChooserParameters&& parameters)
++{
++    // The page asks again when the user edits the element while the chooser is open, and when a script shows the
++    // chooser of another element, or changes the limits of this one.
++    if (GRefPtr request = m_request) {
++        if (m_requestIdentifier == identifier() && webkitDateTimeChooserRequestUpdateValue(request.get(), parameters))
++            return;
++
++        dropRequest();
++        // The application can close the page when it hears that the request finished.
++        if (!m_page)
++            return;
++    }
++
++    GRefPtr<WebKitDateTimeChooserRequest> request = adoptGRef(webkitDateTimeChooserRequestCreate(parameters));
++    g_signal_connect(request.get(), "finished", G_CALLBACK(requestFinishedCallback), this);
++    m_request = request;
++    m_requestIdentifier = identifier();
++
++    if (static_cast<WebKitWebViewClient&>(m_view.client()).runDateTimeChooser(request.get()))
++        return;
++
++    // There is no default date or time chooser in WPE, so the request is finished right away keeping the value.
++    webkit_date_time_chooser_request_cancel(request.get());
++}
++
++} // namespace WebKit
+diff --git a/Source/WebKit/UIProcess/API/wpe/WebKitDateTimeChooser.h b/Source/WebKit/UIProcess/API/wpe/WebKitDateTimeChooser.h
+new file mode 100644
+index 0000000000..92d7a755c4
+--- /dev/null
++++ b/Source/WebKit/UIProcess/API/wpe/WebKitDateTimeChooser.h
+@@ -0,0 +1,52 @@
++/*
++ * Copyright (C) 2026 Igalia S.L.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public License
++ * along with this library; see the file COPYING.LIB.  If not, write to
++ * the Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++#pragma once
++
++#include "WebDateTimePicker.h"
++#include <wtf/glib/GRefPtr.h>
++
++typedef struct _WebKitDateTimeChooserRequest WebKitDateTimeChooserRequest;
++
++namespace WKWPE {
++class View;
++}
++
++namespace WebKit {
++
++class WebKitDateTimeChooser final : public WebDateTimePicker {
++public:
++    static Ref<WebKitDateTimeChooser> create(WKWPE::View&, WebPageProxy&);
++    ~WebKitDateTimeChooser();
++
++private:
++    WebKitDateTimeChooser(WKWPE::View&, WebPageProxy&);
++
++    void endPicker() final;
++    void platformShowDateTimePicker(WebCore::DateTimeChooserParameters&&) final;
++
++    void dropRequest();
++    static void requestFinishedCallback(WebKitDateTimeChooserRequest*, WebKitDateTimeChooser*);
++
++    WKWPE::View& m_view;
++    GRefPtr<WebKitDateTimeChooserRequest> m_request;
++    std::optional<WebCore::DateTimeChooserIdentifier> m_requestIdentifier;
++};
++
++} // namespace WebKit
+diff --git a/Source/WebKit/UIProcess/API/wpe/WebKitWebViewClient.h b/Source/WebKit/UIProcess/API/wpe/WebKitWebViewClient.h
+index f79f9c86dd..577c6110a5 100644
+--- a/Source/WebKit/UIProcess/API/wpe/WebKitWebViewClient.h
++++ b/Source/WebKit/UIProcess/API/wpe/WebKitWebViewClient.h
+@@ -25,6 +25,7 @@
+ 
+ typedef struct _WebKitClipboardPermissionRequest WebKitClipboardPermissionRequest;
+ typedef struct _WebKitColorChooserRequest WebKitColorChooserRequest;
++typedef struct _WebKitDateTimeChooserRequest WebKitDateTimeChooserRequest;
+ typedef struct _WebKitOptionMenu WebKitOptionMenu;
+ typedef struct _WebKitWebView WebKitWebView;
+ 
+@@ -51,6 +52,7 @@ public:
+     GRefPtr<WebKitOptionMenu> showOptionMenu(WebKit::WebKitPopupMenu&, const WebCore::IntRect&, const Vector<WebKit::WebPopupItem>&, int32_t selectedIndex);
+     void requestClipboardPermission(WebKitClipboardPermissionRequest*);
+     bool runColorChooser(WebKitColorChooserRequest*);
++    bool runDateTimeChooser(WebKitDateTimeChooserRequest*);
+ 
+ private:
+     bool isGLibBasedAPI() override { return true; }
+diff --git a/Source/WebKit/UIProcess/API/wpe/WebKitWebViewWPE.cpp b/Source/WebKit/UIProcess/API/wpe/WebKitWebViewWPE.cpp
+index 72c275159e..db92aa7650 100644
+--- a/Source/WebKit/UIProcess/API/wpe/WebKitWebViewWPE.cpp
++++ b/Source/WebKit/UIProcess/API/wpe/WebKitWebViewWPE.cpp
+@@ -259,6 +259,43 @@ guint createRunColorChooserSignal(WebKitWebViewClass* webViewClass)
+         WEBKIT_TYPE_COLOR_CHOOSER_REQUEST);
+ }
+ 
++guint createRunDateTimeChooserSignal(WebKitWebViewClass* webViewClass)
++{
++    /**
++     * WebKitWebView::run-date-time-chooser:
++     * @web_view: the [class@WebView] on which the signal is emitted
++     * @request: a [class@DateTimeChooserRequest]
++     *
++     * This signal is emitted when the user interacts with an <input /> HTML
++     * element of type `date`, `datetime-local`, `month` or `time`, requesting
++     * from WebKit to show a dialog to select a value. To let the application
++     * know the details of the chooser, as well as to allow the client
++     * application to either cancel the request or perform an actual selection,
++     * the signal will pass an instance of the [class@DateTimeChooserRequest]
++     * in the @request argument.
++     *
++     * It is possible to handle this request asynchronously by increasing the
++     * reference count of the request.
++     *
++     * WPE does not provide a default date or time chooser, so the request is
++     * cancelled when the signal is not handled.
++     *
++     * Returns: %TRUE to stop other handlers from being invoked for the event.
++     *   %FALSE to propagate the event further.
++     *
++     * Since: 2.56
++     */
++    return g_signal_new(
++        "run-date-time-chooser",
++        G_TYPE_FROM_CLASS(webViewClass),
++        G_SIGNAL_RUN_LAST,
++        G_STRUCT_OFFSET(WebKitWebViewClass, run_date_time_chooser),
++        g_signal_accumulator_true_handled, nullptr,
++        g_cclosure_marshal_generic,
++        G_TYPE_BOOLEAN, 1,
++        WEBKIT_TYPE_DATE_TIME_CHOOSER_REQUEST);
++}
++
+ guint createShowOptionMenuSignal(WebKitWebViewClass* webViewClass)
+ {
+     /**
+diff --git a/Source/WebKit/UIProcess/WebDateTimePicker.cpp b/Source/WebKit/UIProcess/WebDateTimePicker.cpp
+index 769d7d230e..8611fe8fc4 100644
+--- a/Source/WebKit/UIProcess/WebDateTimePicker.cpp
++++ b/Source/WebKit/UIProcess/WebDateTimePicker.cpp
+@@ -38,16 +38,17 @@ WebDateTimePicker::WebDateTimePicker(WebPageProxy& page)
+ 
+ WebDateTimePicker::~WebDateTimePicker() = default;
+ 
+-void WebDateTimePicker::showDateTimePicker(WebCore::DateTimeChooserParameters&& params)
++void WebDateTimePicker::showDateTimePicker(WebCore::DateTimeChooserIdentifier identifier, WebCore::DateTimeChooserParameters&& params)
+ {
+     m_frameID = params.rootFrameID;
++    m_identifier = identifier;
+     platformShowDateTimePicker(WTF::move(params));
+ }
+ 
+ void WebDateTimePicker::endPicker()
+ {
+     if (RefPtr page = std::exchange(m_page, nullptr))
+-        page->didEndDateTimePicker();
++        page->didEndDateTimePicker(std::nullopt);
+ }
+ 
+ } // namespace WebKit
+diff --git a/Source/WebKit/UIProcess/WebDateTimePicker.h b/Source/WebKit/UIProcess/WebDateTimePicker.h
+index af0e0b39ad..92d1abaa39 100644
+--- a/Source/WebKit/UIProcess/WebDateTimePicker.h
++++ b/Source/WebKit/UIProcess/WebDateTimePicker.h
+@@ -25,6 +25,7 @@
+ 
+ #pragma once
+ 
++#include <WebCore/DateTimeChooser.h>
+ #include <WebCore/FrameIdentifier.h>
+ #include <wtf/RefCountedAndCanMakeWeakPtr.h>
+ #include <wtf/WeakPtr.h>
+@@ -42,9 +43,10 @@ public:
+     virtual ~WebDateTimePicker();
+ 
+     virtual void endPicker();
+-    void showDateTimePicker(WebCore::DateTimeChooserParameters&&);
++    void showDateTimePicker(WebCore::DateTimeChooserIdentifier, WebCore::DateTimeChooserParameters&&);
+ 
+     std::optional<WebCore::FrameIdentifier> frameID() const { return m_frameID; }
++    std::optional<WebCore::DateTimeChooserIdentifier> identifier() const { return m_identifier; }
+ 
+ protected:
+     explicit WebDateTimePicker(WebPageProxy&);
+@@ -53,6 +55,7 @@ protected:
+ 
+     WeakPtr<WebPageProxy> m_page;
+     std::optional<WebCore::FrameIdentifier> m_frameID;
++    std::optional<WebCore::DateTimeChooserIdentifier> m_identifier;
+ };
+ 
+ } // namespace WebKit
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index aa0d7b6ec2..156e9823f6 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -15182,7 +15182,9 @@ void WebPageProxy::pageDidScroll(const WebCore::IntPoint& scrollOffset)
+         return;
+ #endif
+ 
+-#if !PLATFORM(IOS_FAMILY)
++    // In WPE the only overlays are the choosers, which the application shows in dialogs that do not move with the page.
++    // The page scrolls under them when an on screen keyboard hides because they open.
++#if !PLATFORM(IOS_FAMILY) && !PLATFORM(WPE)
+     closeOverlayedViews();
+ #endif
+ }
+@@ -16048,7 +16050,7 @@ void WebPageProxy::didSelectOption(const String& selectedOption, std::optional<W
+     sendToProcessContainingFrame(targetFrameID, Messages::WebPage::DidSelectDataListOption(selectedOption));
+ }
+ 
+-void WebPageProxy::showDateTimePicker(WebCore::DateTimeChooserParameters&& params)
++void WebPageProxy::showDateTimePicker(WebCore::DateTimeChooserIdentifier identifier, WebCore::DateTimeChooserParameters&& params)
+ {
+     if (!m_dateTimePicker) {
+         if (RefPtr pageClient = this->pageClient())
+@@ -16056,7 +16058,7 @@ void WebPageProxy::showDateTimePicker(WebCore::DateTimeChooserParameters&& param
+     }
+ 
+     if (RefPtr dateTimePicker = m_dateTimePicker)
+-        dateTimePicker->showDateTimePicker(WTF::move(params));
++        dateTimePicker->showDateTimePicker(identifier, WTF::move(params));
+ }
+ 
+ void WebPageProxy::endDateTimePicker()
+@@ -16073,17 +16075,19 @@ void WebPageProxy::didChooseDate(StringView date)
+         return;
+ 
+     auto frameID = m_dateTimePicker ? m_dateTimePicker->frameID() : std::nullopt;
+-    sendToProcessContainingFrame(frameID, Messages::WebPage::DidChooseDate(date.toString()));
++    auto identifier = m_dateTimePicker ? m_dateTimePicker->identifier() : std::nullopt;
++    sendToProcessContainingFrame(frameID, Messages::WebPage::DidChooseDate(identifier, date.toString()));
+ }
+ 
+-void WebPageProxy::didEndDateTimePicker()
++void WebPageProxy::didEndDateTimePicker(const std::optional<String>& chosenDate)
+ {
+     auto frameID = m_dateTimePicker ? m_dateTimePicker->frameID() : std::nullopt;
++    auto identifier = m_dateTimePicker ? m_dateTimePicker->identifier() : std::nullopt;
+     m_dateTimePicker = nullptr;
+     if (!hasRunningProcess())
+         return;
+ 
+-    sendToProcessContainingFrame(frameID, Messages::WebPage::DidEndDateTimePicker());
++    sendToProcessContainingFrame(frameID, Messages::WebPage::DidEndDateTimePicker(identifier, chosenDate));
+ }
+ 
+ WebInspectorUIProxy* WebPageProxy::inspector() const
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.h b/Source/WebKit/UIProcess/WebPageProxy.h
+index aff10709d2..93f00f6748 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.h
++++ b/Source/WebKit/UIProcess/WebPageProxy.h
+@@ -344,6 +344,7 @@ struct ContentRuleListResults;
+ struct CryptoKeyData;
+ struct DataDetectorElementInfo;
+ struct DataListSuggestionInformation;
++struct DateTimeChooserIdentifierType;
+ struct DateTimeChooserParameters;
+ struct DiagnosticLoggingDictionary;
+ struct DictationContextType;
+@@ -465,6 +466,7 @@ using BackForwardItemIdentifier = ProcessQualified<ObjectIdentifier<BackForwardI
+ using BackForwardFrameItemIdentifier = ProcessQualified<ObjectIdentifier<BackForwardFrameItemIdentifierType>>;
+ using MarkableBackForwardItemIdentifier = WTF::Markable<BackForwardItemIdentifier>;
+ using MarkableBackForwardFrameItemIdentifier = WTF::Markable<BackForwardFrameItemIdentifier>;
++using DateTimeChooserIdentifier = ObjectIdentifier<DateTimeChooserIdentifierType>;
+ using DictationContext = ObjectIdentifier<DictationContextType>;
+ using FramesPerSecond = unsigned;
+ using FloatBoxExtent = RectEdges<float>;
+@@ -2648,7 +2650,8 @@ public:
+     void didCloseSuggestions(std::optional<WebCore::FrameIdentifier>);
+ 
+     void didChooseDate(StringView);
+-    void didEndDateTimePicker();
++    // Takes the date only if choosing it ended the picker.
++    void didEndDateTimePicker(const std::optional<String>& chosenDate);
+ 
+     void updateCurrentModifierState();
+ 
+@@ -3752,7 +3755,7 @@ private:
+     void handleKeydownInDataList(const String&);
+     void endDataListSuggestions();
+ 
+-    void showDateTimePicker(WebCore::DateTimeChooserParameters&&);
++    void showDateTimePicker(WebCore::DateTimeChooserIdentifier, WebCore::DateTimeChooserParameters&&);
+     void endDateTimePicker();
+ 
+     void closeOverlayedViews();
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.messages.in b/Source/WebKit/UIProcess/WebPageProxy.messages.in
+index be9bfe8a46..a1cdde0fbb 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.messages.in
++++ b/Source/WebKit/UIProcess/WebPageProxy.messages.in
+@@ -128,7 +128,7 @@ messages -> WebPageProxy {
+     [EnabledBy=DataListElementEnabled] HandleKeydownInDataList(String key);
+     [EnabledBy=DataListElementEnabled] EndDataListSuggestions();
+ 
+-    [EnabledBy=InputTypeDateEnabled || InputTypeDateTimeLocalEnabled || InputTypeMonthEnabled || InputTypeTimeEnabled || InputTypeWeekEnabled] ShowDateTimePicker(struct WebCore::DateTimeChooserParameters params);
++    [EnabledBy=InputTypeDateEnabled || InputTypeDateTimeLocalEnabled || InputTypeMonthEnabled || InputTypeTimeEnabled || InputTypeWeekEnabled] ShowDateTimePicker(WebCore::DateTimeChooserIdentifier identifier, struct WebCore::DateTimeChooserParameters params);
+     [EnabledBy=InputTypeDateEnabled || InputTypeDateTimeLocalEnabled || InputTypeMonthEnabled || InputTypeTimeEnabled || InputTypeWeekEnabled] EndDateTimePicker();
+ 
+     # Policy messages
+diff --git a/Source/WebKit/WebProcess/WebCoreSupport/WebDateTimeChooser.cpp b/Source/WebKit/WebProcess/WebCoreSupport/WebDateTimeChooser.cpp
+index 3339de98fe..8866a162db 100644
+--- a/Source/WebKit/WebProcess/WebCoreSupport/WebDateTimeChooser.cpp
++++ b/Source/WebKit/WebProcess/WebCoreSupport/WebDateTimeChooser.cpp
+@@ -44,12 +44,15 @@ WebDateTimeChooser::~WebDateTimeChooser() = default;
+ 
+ void WebDateTimeChooser::didChooseDate(StringView date)
+ {
+-    m_client->didChooseValue(date);
++    // The page can change the type of the element when it gets the value, which deletes the client.
++    if (RefPtr client = m_client)
++        client->didChooseValue(date);
+ }
+ 
+ void WebDateTimeChooser::didEndChooser()
+ {
+-    m_client->didEndChooser();
++    if (RefPtr client = m_client)
++        client->didEndChooser();
+ }
+ 
+ void WebDateTimeChooser::endChooser()
+@@ -58,6 +61,7 @@ void WebDateTimeChooser::endChooser()
+     if (!page)
+         return;
+ 
++    m_isEnding = true;
+     protect(WebProcess::singleton().parentProcessConnection())->send(Messages::WebPageProxy::EndDateTimePicker(), page->identifier());
+ }
+ 
+@@ -67,8 +71,12 @@ void WebDateTimeChooser::showChooser(const WebCore::DateTimeChooserParameters& p
+     if (!page)
+         return;
+ 
++    // The UI process has yet to tell that the previous opening ended, and that must not end this one.
++    if (std::exchange(m_isEnding, false))
++        m_identifier = WebCore::DateTimeChooserIdentifier::generate();
++
+     page->setActiveDateTimeChooser(*this);
+-    protect(WebProcess::singleton().parentProcessConnection())->send(Messages::WebPageProxy::ShowDateTimePicker(params), page->identifier());
++    protect(WebProcess::singleton().parentProcessConnection())->send(Messages::WebPageProxy::ShowDateTimePicker(m_identifier, params), page->identifier());
+ }
+ 
+ } // namespace WebKit
+diff --git a/Source/WebKit/WebProcess/WebCoreSupport/WebDateTimeChooser.h b/Source/WebKit/WebProcess/WebCoreSupport/WebDateTimeChooser.h
+index 219a4e6027..66ad8582a4 100644
+--- a/Source/WebKit/WebProcess/WebCoreSupport/WebDateTimeChooser.h
++++ b/Source/WebKit/WebProcess/WebCoreSupport/WebDateTimeChooser.h
+@@ -26,9 +26,8 @@
+ #pragma once
+ 
+ #include <WebCore/DateTimeChooser.h>
+-#include <wtf/CheckedRef.h>
+ #include <wtf/RefCounted.h>
+-#include <wtf/WeakRef.h>
++#include <wtf/WeakPtr.h>
+ 
+ namespace WebCore {
+ class DateTimeChooserClient;
+@@ -55,14 +54,18 @@ public:
+     void didChooseDate(StringView);
+     void didEndChooser();
+ 
++    WebCore::DateTimeChooserIdentifier identifier() const { return m_identifier; }
++
+ private:
+     WebDateTimeChooser(WebPage&, WebCore::DateTimeChooserClient&);
+ 
+     void endChooser() final;
+     void showChooser(const WebCore::DateTimeChooserParameters&) final;
+ 
+-    const CheckedRef<WebCore::DateTimeChooserClient> m_client;
++    WeakPtr<WebCore::DateTimeChooserClient> m_client;
+     WeakPtr<WebPage> m_page;
++    WebCore::DateTimeChooserIdentifier m_identifier { WebCore::DateTimeChooserIdentifier::generate() };
++    bool m_isEnding { false };
+ };
+ 
+ } // namespace WebKit
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.cpp b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+index 6b5c8fd7d1..b0e39a7662 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.cpp
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+@@ -6943,19 +6943,31 @@ void WebPage::didCloseSuggestions()
+ 
+ void WebPage::setActiveDateTimeChooser(WebDateTimeChooser& dateTimeChooser)
+ {
++    // The UI process shows one chooser at a time, so the one of another element ends when this one opens.
++    if (RefPtr previousDateTimeChooser = m_activeDateTimeChooser; previousDateTimeChooser && previousDateTimeChooser != &dateTimeChooser)
++        previousDateTimeChooser->didEndChooser();
++
+     m_activeDateTimeChooser = dateTimeChooser;
+ }
+ 
+-void WebPage::didChooseDate(const String& date)
++void WebPage::didChooseDate(std::optional<DateTimeChooserIdentifier> identifier, const String& date)
+ {
+-    if (RefPtr activeDateTimeChooser = m_activeDateTimeChooser.get())
++    if (RefPtr activeDateTimeChooser = m_activeDateTimeChooser; activeDateTimeChooser && activeDateTimeChooser->identifier() == identifier)
+         activeDateTimeChooser->didChooseDate(date);
+ }
+ 
+-void WebPage::didEndDateTimePicker()
++void WebPage::didEndDateTimePicker(std::optional<DateTimeChooserIdentifier> identifier, const std::optional<String>& chosenDate)
+ {
+-    if (RefPtr chooser = std::exchange(m_activeDateTimeChooser, nullptr))
+-        chooser->didEndChooser();
++    // The page may have opened another chooser before it heard that this one ended.
++    RefPtr chooser = m_activeDateTimeChooser;
++    if (!chooser || chooser->identifier() != identifier)
++        return;
++
++    // The chooser ends before the element gets the date, since the page can open one again from the change event.
++    m_activeDateTimeChooser = nullptr;
++    chooser->didEndChooser();
++    if (chosenDate)
++        chooser->didChooseDate(*chosenDate);
+ }
+ 
+ void WebPage::setActiveOpenPanelResultListener(Ref<WebOpenPanelResultListener>&& openPanelResultListener)
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.h b/Source/WebKit/WebProcess/WebPage/WebPage.h
+index 48f3a5cf27..8076d0dfa4 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.h
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.h
+@@ -352,6 +352,7 @@ struct CompositionUnderline;
+ struct ContactInfo;
+ struct ContactsRequestData;
+ struct DataDetectorElementInfo;
++struct DateTimeChooserIdentifierType;
+ struct DictationAlternative;
+ struct DictationContextType;
+ struct ElementContext;
+@@ -420,6 +421,7 @@ using FrameIdentifier = ObjectIdentifier<FrameIdentifierType>;
+ 
+ using BackForwardItemIdentifier = ProcessQualified<ObjectIdentifier<BackForwardItemIdentifierType>>;
+ using BackForwardFrameItemIdentifier = ProcessQualified<ObjectIdentifier<BackForwardFrameItemIdentifierType>>;
++using DateTimeChooserIdentifier = ObjectIdentifier<DateTimeChooserIdentifierType>;
+ using DictationContext = ObjectIdentifier<DictationContextType>;
+ using DragEventTargetData = Variant<DragEventHandled, RemoteUserInputEventData>;
+ using HTMLMediaElementIdentifier = ObjectIdentifier<MediaPlayerClientIdentifierType>;
+@@ -893,9 +895,9 @@ public:
+     void didSelectDataListOption(const String&);
+     void didCloseSuggestions();
+ 
+-    NODELETE void setActiveDateTimeChooser(WebDateTimeChooser&);
+-    void didChooseDate(const String&);
+-    void didEndDateTimePicker();
++    void setActiveDateTimeChooser(WebDateTimeChooser&);
++    void didChooseDate(std::optional<WebCore::DateTimeChooserIdentifier>, const String&);
++    void didEndDateTimePicker(std::optional<WebCore::DateTimeChooserIdentifier>, const std::optional<String>& chosenDate);
+ 
+     WebOpenPanelResultListener* activeOpenPanelResultListener() const LIFETIME_BOUND { return m_activeOpenPanelResultListener.get(); }
+     void setActiveOpenPanelResultListener(Ref<WebOpenPanelResultListener>&&);
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.messages.in b/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
+index e9a655cf63..88c3ddca36 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
+@@ -214,8 +214,8 @@ messages -> WebPage WantsAsyncDispatchMessage {
+     DidSelectDataListOption(String selectedOption);
+     DidCloseSuggestions();
+ 
+-    DidChooseDate(String date);
+-    DidEndDateTimePicker();
++    DidChooseDate(std::optional<WebCore::DateTimeChooserIdentifier> identifier, String date);
++    DidEndDateTimePicker(std::optional<WebCore::DateTimeChooserIdentifier> identifier, std::optional<String> chosenDate);
+ 
+     ScrollBy(enum:uint8_t WebCore::ScrollDirection scrollDirection, enum:uint8_t WebCore::ScrollGranularity scrollGranularity)
+     CenterSelectionInVisibleArea()
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestUIClient.cpp b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestUIClient.cpp
+index e5d49977e9..fd1028b748 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestUIClient.cpp
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestUIClient.cpp
+@@ -1838,6 +1838,354 @@ static void testWebViewColorChooserRequest(ColorChooserTest* test, gconstpointer
+ #endif
+ }
+ 
++#if PLATFORM(WPE)
++class DateTimeChooserTest: public WebViewTest {
++public:
++    MAKE_GLIB_TEST_FIXTURE(DateTimeChooserTest);
++
++    enum class Action { Keep, FinishSynchronously, Ignore };
++
++    static gboolean runDateTimeChooserCallback(WebKitWebView*, WebKitDateTimeChooserRequest* request, DateTimeChooserTest* test)
++    {
++        g_assert_true(WEBKIT_IS_DATE_TIME_CHOOSER_REQUEST(request));
++        test->assertObjectIsDeletedWhenTestFinishes(G_OBJECT(request));
++        test->m_requestCount++;
++        test->stopWaiting();
++
++        switch (test->m_action) {
++        case Action::Keep:
++            test->m_request = request;
++            g_signal_connect(request, "finished", G_CALLBACK(requestFinishedCallback), test);
++            return TRUE;
++        case Action::FinishSynchronously:
++            g_assert_true(webkit_date_time_chooser_request_select_value(request, "2026-12-24"));
++            return TRUE;
++        case Action::Ignore:
++            g_signal_connect(request, "finished", G_CALLBACK(requestFinishedCallback), test);
++            return FALSE;
++        }
++
++        g_assert_not_reached();
++    }
++
++    static void requestFinishedCallback(WebKitDateTimeChooserRequest* request, DateTimeChooserTest* test)
++    {
++        g_assert_true(!test->m_request || test->m_request.get() == request);
++        test->m_finishedCount++;
++        test->m_request = nullptr;
++        test->stopWaiting();
++    }
++
++    static void valueChangedCallback(WebKitDateTimeChooserRequest*, GParamSpec*, DateTimeChooserTest* test)
++    {
++        test->m_valueChangedCount++;
++        test->stopWaiting();
++    }
++
++    DateTimeChooserTest()
++    {
++        g_signal_connect(m_webView.get(), "run-date-time-chooser", G_CALLBACK(runDateTimeChooserCallback), this);
++    }
++
++    ~DateTimeChooserTest()
++    {
++        g_signal_handlers_disconnect_by_data(m_webView.get(), this);
++    }
++
++    // The signals can also come while the main loop runs for something else, such as a script.
++    void waitUntilCount(const unsigned& count, unsigned expected)
++    {
++        m_isWaiting = true;
++        while (count < expected)
++            g_main_loop_run(m_mainLoop);
++        m_isWaiting = false;
++        g_assert_cmpuint(count, ==, expected);
++    }
++
++    void stopWaiting()
++    {
++        if (m_isWaiting)
++            g_main_loop_quit(m_mainLoop);
++    }
++
++    void loadInput(const char* attributes)
++    {
++        GUniquePtr<char> html(g_strdup_printf("<html><body><input style='position:absolute;left:1px;top:1px;margin:0;padding:0;border:0;width:200px;height:25px' %s>"
++            "<script>const input = document.querySelector('input'); let events = '';"
++            "for (const type of ['input', 'change']) input.addEventListener(type, () => events += type + ' ');</script></body></html>", attributes));
++        loadHtml(html.get(), nullptr);
++        waitUntilLoadFinished();
++        m_requestCount = 0;
++        m_finishedCount = 0;
++    }
++
++    WebKitDateTimeChooserRequest* loadInputAndOpenChooser(const char* attributes)
++    {
++        loadInput(attributes);
++        clickInput();
++        g_assert_nonnull(m_request.get());
++        return m_request.get();
++    }
++
++    void clickInput()
++    {
++        clickMouseButton(5, 5);
++        waitUntilCount(m_requestCount, 1);
++    }
++
++    // Adds an element like the one of loadInput(), under it.
++    void addOtherInput()
++    {
++        runJavaScriptAndWaitUntilFinished("const other = input.cloneNode(); other.style.top = '51px'; document.body.append(other); other.offsetWidth", nullptr);
++    }
++
++    void setViewFocused(bool focused)
++    {
++#if ENABLE(WPE_PLATFORM)
++        if (m_display) {
++            auto* view = webkit_web_view_get_wpe_view(m_webView.get());
++            focused ? wpe_view_focus_in(view) : wpe_view_focus_out(view);
++            while (javascriptResultToBoolean(runJavaScriptAndWaitUntilFinished("document.hasFocus()", nullptr)) != focused)
++                wait(0.01);
++        }
++#endif
++    }
++
++    void assertInput(const char* expression, const char* expected)
++    {
++        GUniquePtr<char> result(javascriptResultToCString(runJavaScriptAndWaitUntilFinished(expression, nullptr)));
++        g_assert_cmpstr(result.get(), ==, expected);
++    }
++
++    void assertChooserEnded(const char* value, const char* events)
++    {
++        g_assert_null(m_request.get());
++        g_assert_cmpuint(m_finishedCount, ==, 1);
++        assertInput("input.value", value);
++        assertInput("events", events);
++        assertInput("String(input.matches(':open'))", "false");
++        g_assert_cmpuint(m_requestCount, ==, 1);
++    }
++
++    GRefPtr<WebKitDateTimeChooserRequest> m_request;
++    Action m_action { Action::Keep };
++    unsigned m_requestCount { 0 };
++    unsigned m_finishedCount { 0 };
++    unsigned m_valueChangedCount { 0 };
++    bool m_isWaiting { false };
++};
++
++static void testWebViewDateTimeChooserRequest(DateTimeChooserTest* test, gconstpointer)
++{
++    test->showInWindow();
++
++    // An element without attributes has no value and no limits.
++    auto* request = test->loadInputAndOpenChooser("type='date'");
++    g_assert_cmpint(webkit_date_time_chooser_request_get_input_type(request), ==, WEBKIT_DATE_TIME_INPUT_TYPE_DATE);
++    g_assert_cmpstr(webkit_date_time_chooser_request_get_value(request), ==, "");
++    g_assert_null(webkit_date_time_chooser_request_get_minimum(request));
++    g_assert_null(webkit_date_time_chooser_request_get_maximum(request));
++    g_assert_cmpfloat(webkit_date_time_chooser_request_get_step(request), ==, 1);
++    g_assert_cmpstr(webkit_date_time_chooser_request_get_step_base(request), ==, "1970-01-01");
++    g_assert_cmpint(webkit_date_time_chooser_request_get_precision(request), ==, WEBKIT_DATE_TIME_PRECISION_MINUTE);
++    g_assert_false(webkit_date_time_chooser_request_get_required(request));
++    WebKitRectangle rect;
++    webkit_date_time_chooser_request_get_element_rectangle(request, &rect);
++    g_assert_cmpint(rect.x, ==, 1);
++    g_assert_cmpint(rect.y, ==, 1);
++    g_assert_cmpint(rect.width, ==, 200);
++    g_assert_cmpint(rect.height, ==, 25);
++    test->assertInput("String(input.matches(':open'))", "true");
++
++    // A value in another format is refused, and the request goes on.
++    g_assert_false(webkit_date_time_chooser_request_select_value(request, "24/12/2026"));
++    g_assert_false(webkit_date_time_chooser_request_select_value(request, "2026-12"));
++    g_assert_nonnull(test->m_request.get());
++    GRefPtr<WebKitDateTimeChooserRequest> protectedRequest = request;
++    g_assert_true(webkit_date_time_chooser_request_select_value(request, "2026-12-24"));
++    test->assertChooserEnded("2026-12-24", "input change ");
++
++    // A finished request does nothing.
++    g_assert_false(webkit_date_time_chooser_request_select_value(protectedRequest.get(), "2026-12-25"));
++    webkit_date_time_chooser_request_cancel(protectedRequest.get());
++    test->assertChooserEnded("2026-12-24", "input change ");
++    protectedRequest = nullptr;
++
++    request = test->loadInputAndOpenChooser("type='date' value='2026-12-22' min='2026-12-08' max='2027-01-05' step='7' required");
++    g_assert_cmpstr(webkit_date_time_chooser_request_get_value(request), ==, "2026-12-22");
++    g_assert_cmpstr(webkit_date_time_chooser_request_get_minimum(request), ==, "2026-12-08");
++    g_assert_cmpstr(webkit_date_time_chooser_request_get_maximum(request), ==, "2027-01-05");
++    g_assert_cmpfloat(webkit_date_time_chooser_request_get_step(request), ==, 7);
++    g_assert_cmpstr(webkit_date_time_chooser_request_get_step_base(request), ==, "2026-12-08");
++    g_assert_true(webkit_date_time_chooser_request_get_required(request));
++    webkit_date_time_chooser_request_cancel(request);
++    test->assertChooserEnded("2026-12-22", "");
++
++    // An empty value clears the element.
++    request = test->loadInputAndOpenChooser("type='date' value='2026-12-22'");
++    g_assert_true(webkit_date_time_chooser_request_select_value(request, nullptr));
++    test->assertChooserEnded("", "input change ");
++
++    request = test->loadInputAndOpenChooser("type='datetime-local' value='2026-12-22T14:30:15' min='2026-12-01T08:00' step='1'");
++    g_assert_cmpint(webkit_date_time_chooser_request_get_input_type(request), ==, WEBKIT_DATE_TIME_INPUT_TYPE_DATETIME_LOCAL);
++    g_assert_cmpstr(webkit_date_time_chooser_request_get_value(request), ==, "2026-12-22T14:30:15");
++    g_assert_cmpstr(webkit_date_time_chooser_request_get_minimum(request), ==, "2026-12-01T08:00");
++    g_assert_null(webkit_date_time_chooser_request_get_maximum(request));
++    g_assert_cmpfloat(webkit_date_time_chooser_request_get_step(request), ==, 1);
++    g_assert_cmpint(webkit_date_time_chooser_request_get_precision(request), ==, WEBKIT_DATE_TIME_PRECISION_SECOND);
++    g_assert_true(webkit_date_time_chooser_request_select_value(request, "2026-12-24T09:05:07"));
++    test->assertChooserEnded("2026-12-24T09:05:07", "input change ");
++
++    request = test->loadInputAndOpenChooser("type='month' value='2026-12' min='2026-02' max='2027-11' step='3'");
++    g_assert_cmpint(webkit_date_time_chooser_request_get_input_type(request), ==, WEBKIT_DATE_TIME_INPUT_TYPE_MONTH);
++    g_assert_cmpstr(webkit_date_time_chooser_request_get_value(request), ==, "2026-12");
++    g_assert_cmpstr(webkit_date_time_chooser_request_get_minimum(request), ==, "2026-02");
++    g_assert_cmpstr(webkit_date_time_chooser_request_get_maximum(request), ==, "2027-11");
++    g_assert_cmpfloat(webkit_date_time_chooser_request_get_step(request), ==, 3);
++    g_assert_cmpstr(webkit_date_time_chooser_request_get_step_base(request), ==, "2026-02");
++    g_assert_cmpint(webkit_date_time_chooser_request_get_precision(request), ==, WEBKIT_DATE_TIME_PRECISION_MINUTE);
++    g_assert_true(webkit_date_time_chooser_request_select_value(request, "2027-02"));
++    test->assertChooserEnded("2027-02", "input change ");
++
++    // The range of a time can go over midnight.
++    request = test->loadInputAndOpenChooser("type='time' value='23:30' min='22:00' max='06:00' step='900'");
++    g_assert_cmpint(webkit_date_time_chooser_request_get_input_type(request), ==, WEBKIT_DATE_TIME_INPUT_TYPE_TIME);
++    g_assert_cmpstr(webkit_date_time_chooser_request_get_value(request), ==, "23:30");
++    g_assert_cmpstr(webkit_date_time_chooser_request_get_minimum(request), ==, "22:00");
++    g_assert_cmpstr(webkit_date_time_chooser_request_get_maximum(request), ==, "06:00");
++    g_assert_cmpfloat(webkit_date_time_chooser_request_get_step(request), ==, 900);
++    g_assert_cmpstr(webkit_date_time_chooser_request_get_step_base(request), ==, "22:00");
++    g_assert_cmpint(webkit_date_time_chooser_request_get_precision(request), ==, WEBKIT_DATE_TIME_PRECISION_MINUTE);
++    g_assert_true(webkit_date_time_chooser_request_select_value(request, "05:45"));
++    test->assertChooserEnded("05:45", "input change ");
++
++    request = test->loadInputAndOpenChooser("type='time' step='0.001'");
++    g_assert_cmpfloat(webkit_date_time_chooser_request_get_step(request), ==, 0.001);
++    g_assert_cmpint(webkit_date_time_chooser_request_get_precision(request), ==, WEBKIT_DATE_TIME_PRECISION_MILLISECOND);
++    g_assert_true(webkit_date_time_chooser_request_select_value(request, "05:45:01.250"));
++    test->assertChooserEnded("05:45:01.250", "input change ");
++}
++
++static void testWebViewDateTimeChooserRequestEnd(DateTimeChooserTest* test, gconstpointer)
++{
++    test->showInWindow();
++
++    // Editing the element updates the open request.
++    auto* request = test->loadInputAndOpenChooser("type='month' value='2026-12'");
++    g_signal_connect(request, "notify::value", G_CALLBACK(DateTimeChooserTest::valueChangedCallback), test);
++    test->keyStroke(WPE_KEY_Up);
++    test->waitUntilCount(test->m_valueChangedCount, 1);
++    g_assert_true(test->m_request.get() == request);
++    g_assert_cmpstr(webkit_date_time_chooser_request_get_value(request), !=, "2026-12");
++    g_assert_cmpuint(test->m_requestCount, ==, 1);
++    g_assert_cmpuint(test->m_finishedCount, ==, 0);
++
++    // The request goes on when the view loses the focus, as a dialog of the application takes it, also if that happens
++    // again, and when the page scrolls, as it does when an on screen keyboard hides.
++    test->setViewFocused(false);
++    test->setViewFocused(true);
++    test->setViewFocused(false);
++    test->runJavaScriptAndWaitUntilFinished("document.body.style.height = '5000px'; scrollTo(0, 100)", nullptr);
++    test->assertInput("String(scrollY)", "100");
++    g_assert_true(test->m_request.get() == request);
++    g_assert_cmpuint(test->m_finishedCount, ==, 0);
++    test->assertInput("String(input.matches(':open'))", "true");
++
++    // The request ends when the element loses the focus.
++    test->runJavaScriptAndWaitUntilFinished("input.blur()", nullptr);
++    test->waitUntilCount(test->m_finishedCount, 1);
++    g_assert_null(test->m_request.get());
++
++    // But it asks again if a script opens its chooser right after that.
++    test->loadInputAndOpenChooser("type='date'");
++    test->runJavaScriptAndWaitUntilFinished("input.blur(); input.showPicker()", nullptr);
++    test->waitUntilCount(test->m_requestCount, 2);
++    g_assert_cmpuint(test->m_finishedCount, ==, 1);
++    test->assertInput("String(input.matches(':open'))", "true");
++    g_assert_true(webkit_date_time_chooser_request_select_value(test->m_request.get(), "2026-12-24"));
++    test->assertInput("input.value", "2026-12-24");
++    test->assertInput("String(input.matches(':open'))", "false");
++
++    // A script that asks for the same element again changes nothing.
++    test->loadInputAndOpenChooser("type='date'");
++    test->runJavaScriptAndWaitUntilFinished("input.showPicker()", nullptr);
++    test->assertInput("String(input.matches(':open'))", "true");
++    g_assert_cmpuint(test->m_requestCount, ==, 1);
++    g_assert_cmpuint(test->m_finishedCount, ==, 0);
++
++    // The request ends when a script opens the chooser of another element, which gets a request of its own even if
++    // nothing but its place tells it from the first one.
++    test->addOtherInput();
++    test->runJavaScriptAndWaitUntilFinished("other.showPicker()", nullptr);
++    test->waitUntilCount(test->m_requestCount, 2);
++    g_assert_cmpuint(test->m_finishedCount, ==, 1);
++    request = test->m_request.get();
++    g_assert_nonnull(request);
++    WebKitRectangle rect;
++    webkit_date_time_chooser_request_get_element_rectangle(request, &rect);
++    g_assert_cmpint(rect.y, ==, 51);
++    g_assert_true(webkit_date_time_chooser_request_select_value(request, "2026-12-24"));
++    test->assertInput("other.value", "2026-12-24");
++    test->assertInput("input.value", "");
++    test->assertInput("String(input.matches(':open'))", "false");
++    test->m_requestCount = 0;
++    test->clickInput();
++    webkit_date_time_chooser_request_get_element_rectangle(test->m_request.get(), &rect);
++    g_assert_cmpint(rect.y, ==, 1);
++    webkit_date_time_chooser_request_cancel(test->m_request.get());
++    g_assert_null(test->m_request.get());
++
++    // A script can open a chooser as soon as the element gets the value, for another element or for the same one.
++    // The user activation that showPicker() needs comes from the script that adds the listener.
++    for (const char* next : { "other", "input" }) {
++        request = test->loadInputAndOpenChooser("type='date'");
++        test->addOtherInput();
++        GUniquePtr<char> script(g_strdup_printf("const next = %s; input.addEventListener('change', () => next.showPicker(), { once: true })", next));
++        test->runJavaScriptAndWaitUntilFinished(script.get(), nullptr);
++        g_assert_true(webkit_date_time_chooser_request_select_value(request, "2026-12-24"));
++        test->waitUntilCount(test->m_requestCount, 2);
++        g_assert_cmpuint(test->m_finishedCount, ==, 1);
++        test->assertInput("input.value", "2026-12-24");
++        test->assertInput("String(next.matches(':open'))", "true");
++        g_assert_true(webkit_date_time_chooser_request_select_value(test->m_request.get(), "2026-12-28"));
++        test->assertInput("next.value", "2026-12-28");
++        test->assertInput("String(next.matches(':open'))", "false");
++        g_assert_cmpuint(test->m_finishedCount, ==, 2);
++    }
++
++    // The element can change its type as soon as it gets the value.
++    request = test->loadInputAndOpenChooser("type='date'");
++    test->runJavaScriptAndWaitUntilFinished("input.addEventListener('change', () => input.type = 'text')", nullptr);
++    g_assert_true(webkit_date_time_chooser_request_select_value(request, "2026-12-24"));
++    test->assertInput("input.type + ' ' + input.value", "text 2026-12-24");
++
++    // It also ends when the element is removed.
++    test->loadInputAndOpenChooser("type='date'");
++    test->runJavaScriptAndWaitUntilFinished("input.remove()", nullptr);
++    test->waitUntilCount(test->m_finishedCount, 1);
++    g_assert_null(test->m_request.get());
++
++    // And when the page goes away.
++    test->loadInputAndOpenChooser("type='date'");
++    test->loadHtml("<html></html>", nullptr);
++    test->waitUntilLoadFinished();
++    test->waitUntilCount(test->m_finishedCount, 1);
++    g_assert_null(test->m_request.get());
++
++    // The element can be chosen again after a request that nobody handled.
++    test->m_action = DateTimeChooserTest::Action::Ignore;
++    test->loadInput("type='date' value='2026-12-22'");
++    test->clickInput();
++    test->assertChooserEnded("2026-12-22", "");
++
++    test->m_action = DateTimeChooserTest::Action::FinishSynchronously;
++    test->m_requestCount = 0;
++    test->clickInput();
++    test->assertInput("input.value", "2026-12-24");
++    test->assertInput("String(input.matches(':open'))", "false");
++}
++#endif // PLATFORM(WPE)
++
+ static void testWebViewClipboardPermissionRequest(UIClientTest* test, gconstpointer)
+ {
+     test->loadHtml("<html><body></body></html>", "file:///");
+@@ -1895,6 +2243,10 @@ void beforeAll()
+     FileChooserTest::add("WebKitWebView", "file-chooser-request", testWebViewFileChooserRequest);
+ #endif
+     ColorChooserTest::add("WebKitWebView", "color-chooser-request", testWebViewColorChooserRequest);
++#if PLATFORM(WPE)
++    DateTimeChooserTest::add("WebKitWebView", "date-time-chooser-request", testWebViewDateTimeChooserRequest);
++    DateTimeChooserTest::add("WebKitWebView", "date-time-chooser-request-end", testWebViewDateTimeChooserRequestEnd);
++#endif
+ #if ENABLE(POINTER_LOCK)
+     bool pointerLockPermissionRequestSupported = true;
+ #if PLATFORM(WPE) && ENABLE(WPE_PLATFORM)
+-- 
+2.53.0
+
