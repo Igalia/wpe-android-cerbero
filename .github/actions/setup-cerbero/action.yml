@@ -20,7 +20,9 @@ runs:
       run: |
         ANDROID_ARCH=${TARGET_ARCH//_/-}
         tee -a "$GITHUB_ENV" <<< "ANDROID_CONFIG=config/cross-android-$ANDROID_ARCH.cbc"
+        # Both runners share one host with other builds. A job per CPU in each exhausts its memory.
         tee local.cbc <<EOF
+        num_of_cpus = 16
         use_ccache = True
         local_sources = "$HOME/cerbero-sources"
         home_dir = "$HOME/cerbero-build-$ANDROID_ARCH${{ inputs.variant == 'pgogen' && '-pgogen' || '' }}"
