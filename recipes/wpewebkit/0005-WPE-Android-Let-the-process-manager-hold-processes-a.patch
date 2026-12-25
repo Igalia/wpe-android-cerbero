@@ -1,4 +1,4 @@
-From d9ab909ba9629fc7e4d1eca03fce849fc534f2c8 Mon Sep 17 00:00:00 2001
+From 6f2e0bc25262c1d1d1c3a788d141bb2d292438cf Mon Sep 17 00:00:00 2001
 From: "Juan J. Sanchez" <jjsanchez@igalia.com>
 Date: Fri, 20 Nov 2026 12:39:02 +0100
 Subject: [PATCH] [WPE][Android] Let the process manager hold processes at a
@@ -13,12 +13,15 @@ the system could not end the processes of hidden pages before others.
 
 This change adds two virtual functions to the process manager class, taken from
 its padding: acquire_priority holds a process at the background or foreground
-priority and returns an identifier, and release_priority ends that hold.
+priority and returns an identifier, and release_priority ends that hold. A
+process manager only ranks processes: it must not suspend or freeze them on its
+own, as WebKit would not know that a process stopped.
 wpe_process_manager_ranks_processes() tells whether a manager implements both.
 Nothing in WebKit calls them yet, and a manager that implements neither works
 as before.
 
-No new tests (OOPS!).
+No new tests: WPEProcessManager is only built for Android, where the API tests
+are not built.
 
 * Source/WebKit/WPEPlatform/wpe/WPEProcessManager.cpp:
 (wpe_process_manager_ranks_processes):
@@ -26,12 +29,12 @@ No new tests (OOPS!).
 (wpe_process_manager_release_priority):
 * Source/WebKit/WPEPlatform/wpe/WPEProcessManager.h:
 ---
- .../WPEPlatform/wpe/WPEProcessManager.cpp     | 59 +++++++++++++++
- .../WPEPlatform/wpe/WPEProcessManager.h       | 75 +++++++++++++++++--
- 2 files changed, 127 insertions(+), 7 deletions(-)
+ .../WPEPlatform/wpe/WPEProcessManager.cpp     | 59 ++++++++++++
+ .../WPEPlatform/wpe/WPEProcessManager.h       | 91 ++++++++++++++++---
+ 2 files changed, 138 insertions(+), 12 deletions(-)
 
 diff --git a/Source/WebKit/WPEPlatform/wpe/WPEProcessManager.cpp b/Source/WebKit/WPEPlatform/wpe/WPEProcessManager.cpp
-index 2880c9bc3a..3d7aad46b9 100644
+index aef4aaaf6e2..0cad713d05d 100644
 --- a/Source/WebKit/WPEPlatform/wpe/WPEProcessManager.cpp
 +++ b/Source/WebKit/WPEPlatform/wpe/WPEProcessManager.cpp
 @@ -213,6 +213,65 @@ void wpe_process_manager_terminate(WPEProcessManager* manager, guint64 processID
@@ -65,8 +68,8 @@ index 2880c9bc3a..3d7aad46b9 100644
 + *   wpe_process_manager_launch().
 + * @priority: the #WPEProcessPriority to hold.
 + *
-+ * Ask @manager to keep a process running at @priority until the returned hold
-+ * is released. See [vfunc@ProcessManager.acquire_priority].
++ * Ask @manager to hold a process at @priority until the returned hold is
++ * released. See [vfunc@ProcessManager.acquire_priority].
 + *
 + * Returns: an identifier for the hold, or 0 when @manager does not rank the process.
 + */
@@ -101,10 +104,10 @@ index 2880c9bc3a..3d7aad46b9 100644
  
  /**
 diff --git a/Source/WebKit/WPEPlatform/wpe/WPEProcessManager.h b/Source/WebKit/WPEPlatform/wpe/WPEProcessManager.h
-index d98dc9c5f0..7f57a9cf68 100644
+index d98dc9c5f06..9ed3cb40edb 100644
 --- a/Source/WebKit/WPEPlatform/wpe/WPEProcessManager.h
 +++ b/Source/WebKit/WPEPlatform/wpe/WPEProcessManager.h
-@@ -75,6 +75,22 @@ typedef enum {
+@@ -75,6 +75,24 @@ typedef enum {
      WPE_PROCESS_MANAGER_ERROR_LAUNCH_FAILED
  } WPEProcessManagerError;
  
@@ -116,7 +119,9 @@ index d98dc9c5f0..7f57a9cf68 100644
 + * @WPE_PROCESS_PRIORITY_FOREGROUND: the user sees or hears the process, for example
 + *   because it shows a visible page or plays sound, or the application waits on it.
 + *
-+ * How much WebKit needs an auxiliary process to run. See
++ * How much WebKit needs an auxiliary process. A priority only ranks the process,
++ * so that the system ends the processes that matter least first when memory runs
++ * low. A process manager must not suspend or freeze processes on its own. See
 + * [vfunc@ProcessManager.acquire_priority].
 + */
 +typedef enum {
@@ -127,23 +132,36 @@ index d98dc9c5f0..7f57a9cf68 100644
  #define WPE_TYPE_PROCESS_MANAGER (wpe_process_manager_get_type())
  WPE_DECLARE_DERIVABLE_TYPE (WPEProcessManager, wpe_process_manager, WPE, PROCESS_MANAGER, GObject)
  
-@@ -84,6 +100,15 @@ WPE_DECLARE_DERIVABLE_TYPE (WPEProcessManager, wpe_process_manager, WPE, PROCESS
+@@ -84,6 +102,10 @@ WPE_DECLARE_DERIVABLE_TYPE (WPEProcessManager, wpe_process_manager, WPE, PROCESS
   *   See [vfunc@ProcessManager.launch] for details about the returned identifier.
   * @terminate: terminate a previously launched process, identified by the value
   *   returned by @launch.
-+ * @acquire_priority: keep a process running at a #WPEProcessPriority until the
-+ *   returned hold is released with @release_priority. WebKit calls it on its
-+ *   main thread, for processes returned by @launch. Holds may overlap, and the
-+ *   manager returns 0 for a process it does not rank, such as one it does not
-+ *   know or that already ended. A hold identifier is never 0 and is not given
-+ *   twice.
-+ * @release_priority: release a hold returned by @acquire_priority. WebKit calls
-+ *   it on its main thread, also after the process ended or was terminated, so
-+ *   the manager ignores holds it no longer has.
++ * @acquire_priority: hold a process at a #WPEProcessPriority until the returned
++ *   hold is released with @release_priority. See
++ *   [vfunc@ProcessManager.acquire_priority] for details.
++ * @release_priority: release a hold returned by @acquire_priority.
   *
   * Subclass this to take over launching and terminating WebKit auxiliary
   * processes. This is required on Android, where processes cannot be spawned as
-@@ -113,16 +138,52 @@ struct _WPEProcessManagerClass {
+@@ -101,11 +123,12 @@ struct _WPEProcessManagerClass {
+      * @error: return location for error or %NULL to ignore.
+      *
+      * The returned value is opaque to WebKit and is passed back to the
+-     * [vfunc@ProcessManager.terminate] virtual function, so the process manager
+-     * must be able to map it to the process it launched. It does not need to
+-     * correspond to any operating system identifier. The Android process manager,
+-     * for example, uses it in [vfunc@ProcessManager.terminate] to find and unbind
+-     * the bound service backing the process.
++     * [vfunc@ProcessManager.terminate] and
++     * [vfunc@ProcessManager.acquire_priority] virtual functions, so the process
++     * manager must be able to map it to the process it launched. It does not need
++     * to correspond to any operating system identifier. The Android process
++     * manager, for example, uses it in [vfunc@ProcessManager.terminate] to find
++     * and unbind the bound service backing the process.
+      *
+      * Returns: an identifier for the launched process, or 0 and sets @error on
+      *   failure.
+@@ -113,16 +136,60 @@ struct _WPEProcessManagerClass {
      guint64 (* launch)    (WPEProcessManager* manager, WPEProcessLaunchOptions* options, GError** error);
      void    (* terminate) (WPEProcessManager* manager, guint64 process_id);
  
@@ -154,17 +172,23 @@ index d98dc9c5f0..7f57a9cf68 100644
 +     *   [vfunc@ProcessManager.launch].
 +     * @priority: the #WPEProcessPriority to hold.
 +     *
-+     * WebKit calls this when it needs a process to run at @priority, and
-+     * releases the hold with [vfunc@ProcessManager.release_priority] when it no
-+     * longer does. Holds on the same process may overlap: the process should
-+     * run at the highest priority it holds. A process with no hold is idle,
-+     * and the system may suspend it, or end it before others when memory runs
-+     * low. WebKit takes a hold again before it needs an idle process.
++     * WebKit calls this on its main thread when it needs a process at @priority,
++     * and releases the hold with [vfunc@ProcessManager.release_priority] when it
++     * no longer does. Holds on the same process may overlap: the process should
++     * have the highest priority it holds. A process with no hold is idle, and the
++     * system may end it before others when memory runs low.
++     *
++     * A process manager only ranks processes. It must not suspend or freeze them
++     * on its own, not even idle ones: WebKit would not know, and relies on idle
++     * processes still running. For example, a page frozen in the middle of an
++     * IndexedDB transaction would block the other pages of its site.
 +     *
 +     * A manager that implements this lets WebKit rank the processes it
-+     * launches; one that does not keeps them all running, as before.
++     * launches. With one that does not, WebKit treats no process as idle.
 +     *
-+     * Returns: an identifier for the hold, or 0 when the process is not ranked.
++     * Returns: an identifier for the hold, which must not be given twice, or 0
++     *   when the process is not ranked, such as one that the manager does not
++     *   know or that already ended.
 +     */
 +    guint64 (* acquire_priority) (WPEProcessManager* manager, guint64 process_id, WPEProcessPriority priority);
 +
@@ -173,7 +197,9 @@ index d98dc9c5f0..7f57a9cf68 100644
 +     * @manager: a #WPEProcessManager.
 +     * @priority_id: a hold returned by [vfunc@ProcessManager.acquire_priority].
 +     *
-+     * Releases a hold. It may come after the process ended.
++     * Releases a hold. WebKit calls this on its main thread, also after the
++     * process ended or was terminated, so the manager must ignore holds it no
++     * longer has.
 +     */
 +    void    (* release_priority) (WPEProcessManager* manager, guint64 priority_id);
 +

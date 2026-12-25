@@ -1,0 +1,104 @@
+From 8cf7b0de364d4b6d1fc319d80a1e75908f70dafe Mon Sep 17 00:00:00 2001
+From: "Juan J. Sanchez" <jjsanchez@igalia.com>
+Date: Fri, 25 Dec 2026 04:14:39 +0100
+Subject: [PATCH] [WPE][Android] Keep the identifier that the process manager
+ gives to each process Need the bug URL (OOPS!).
+
+Reviewed by NOBODY (OOPS!).
+
+The launch function of WPEProcessManager returns an opaque 64 bit identifier,
+which its terminate function takes back. Before this change, the process launcher
+kept that identifier only as the pid of the process, which has 32 bits. A process
+manager that returned a larger one, such as a handle, got part of it back in
+terminate, and one whose low 32 bits were 0 looked like a failed launch.
+
+This change keeps the identifier next to the pid and passes it whole to terminate.
+The process manager does not tell the pid, and WebKit takes a pid of 0 for a
+process that is gone, so the identifier that WebKit gave the process, which is
+never 0, stands for the pid. With a process manager that returns that identifier
+from launch, the pid stays what it was. As it is not a real pid, terminate never
+signals it, even when the process manager was unset meanwhile.
+
+No new tests: WPEProcessManager is only built for Android, where the API tests
+are not built.
+
+* Source/WebKit/UIProcess/Launcher/ProcessLauncher.h:
+* Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp:
+(WebKit::ProcessLauncher::launchProcess):
+(WebKit::ProcessLauncher::terminateProcess):
+* Source/WebKit/WPEPlatform/wpe/WPEProcessManager.cpp:
+(wpe_process_manager_set_default):
+---
+ Source/WebKit/UIProcess/Launcher/ProcessLauncher.h  |  5 +++++
+ .../UIProcess/Launcher/glib/ProcessLauncherGLib.cpp | 13 +++++++++----
+ Source/WebKit/WPEPlatform/wpe/WPEProcessManager.cpp |  4 +++-
+ 3 files changed, 17 insertions(+), 5 deletions(-)
+
+diff --git a/Source/WebKit/UIProcess/Launcher/ProcessLauncher.h b/Source/WebKit/UIProcess/Launcher/ProcessLauncher.h
+index a083ccf142a..c024581c649 100644
+--- a/Source/WebKit/UIProcess/Launcher/ProcessLauncher.h
++++ b/Source/WebKit/UIProcess/Launcher/ProcessLauncher.h
+@@ -205,6 +205,11 @@ private:
+     bool m_isLaunching { true };
+     ProcessID m_processID { 0 };
+ 
++#if OS(ANDROID)
++    // What the WPE process manager returned when it launched the process, or 0. It is opaque and may not fit in a pid.
++    uint64_t m_managedProcessID { 0 };
++#endif
++
+ #if ENABLE(BUBBLEWRAP_SANDBOX)
+     XDGDBusProxy m_dbusProxy;
+ #endif
+diff --git a/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp b/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
+index 561f000249c..706934ed5ea 100644
+--- a/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
++++ b/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
+@@ -112,11 +112,15 @@ void ProcessLauncher::launchProcess()
+         WPEProcessLaunchOptions* options = wpe_process_launch_options_new(processType,
+             static_cast<guint64>(m_launchOptions.processIdentifier.toUInt64()), webkitSocketPair.client.value());
+         GUniqueOutPtr<GError> error;
+-        m_processID = wpe_process_manager_launch(processManager, options, &error.outPtr());
++        m_managedProcessID = wpe_process_manager_launch(processManager, options, &error.outPtr());
+         wpe_process_launch_options_free(options);
+-        if (!m_processID)
++        if (!m_managedProcessID)
+             g_error("Unable to spawn a new child process: %s", error ? error->message : "unknown error");
+ 
++        // The process manager does not tell the pid. The identifier that WebKit gave the process stands for it, as a
++        // pid of 0 means that the process is gone.
++        m_processID = m_launchOptions.processIdentifier.toUInt64();
++
+         // We've finished launching the process, message back to the main run loop.
+         RunLoop::mainSingleton().dispatch([protectedThis = protect(*this), this, serverSocket = WTF::move(webkitSocketPair.server)] mutable {
+             didFinishLaunchingProcess(m_processID, IPC::Connection::Identifier { WTF::move(serverSocket) });
+@@ -324,8 +328,9 @@ void ProcessLauncher::terminateProcess(const String&)
+         return;
+ 
+ #if OS(ANDROID)
+-    if (auto* processManager = wpe_process_manager_get_default()) {
+-        wpe_process_manager_terminate(processManager, m_processID);
++    if (auto managedProcessID = std::exchange(m_managedProcessID, 0)) {
++        if (auto* processManager = wpe_process_manager_get_default())
++            wpe_process_manager_terminate(processManager, managedProcessID);
+         m_processID = 0;
+         return;
+     }
+diff --git a/Source/WebKit/WPEPlatform/wpe/WPEProcessManager.cpp b/Source/WebKit/WPEPlatform/wpe/WPEProcessManager.cpp
+index 2880c9bc3a7..aef4aaaf6e2 100644
+--- a/Source/WebKit/WPEPlatform/wpe/WPEProcessManager.cpp
++++ b/Source/WebKit/WPEPlatform/wpe/WPEProcessManager.cpp
+@@ -238,7 +238,9 @@ WPEProcessManager* wpe_process_manager_get_default(void)
+  * auxiliary processes.
+  *
+  * This is meant to be set once at startup by the embedder on Android, where the
+- * auxiliary processes cannot be spawned as standalone executables.
++ * auxiliary processes cannot be spawned as standalone executables. Do not replace
++ * it while processes that it launched are running, as WebKit gives their
++ * identifiers to the default manager.
+  */
+ void wpe_process_manager_set_default(WPEProcessManager* manager)
+ {
+-- 
+2.53.0
+
