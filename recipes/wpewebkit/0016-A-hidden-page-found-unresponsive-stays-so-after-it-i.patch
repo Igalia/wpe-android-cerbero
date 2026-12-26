@@ -1,0 +1,61 @@
+From 58d8bc4b1a7415d44e4dcc78e34b0e4e614669e3 Mon Sep 17 00:00:00 2001
+From: "Juan J. Sanchez" <jjsanchez@igalia.com>
+Date: Fri, 25 Dec 2026 11:42:18 +0100
+Subject: [PATCH] A hidden page found unresponsive stays so after it is
+ shown
+
+Need the bug URL (OOPS!).
+
+Reviewed by NOBODY (OOPS!).
+
+BackgroundProcessResponsivenessTimer asks the web processes without visible
+pages from time to time whether they respond, and tells the page client when one
+does not answer in time. An answer that comes later is ignored. While the pages
+stay hidden, the answer to the next check tells the client. But the checks stop
+once a page is shown, and the timer then counted the process as responsive
+without telling the client. For the client it stayed unresponsive, although it
+answered, and a later hang went unnoticed, as nothing changed for the client.
+
+Take a late answer as well: the process answers each check once it can. Until
+then it counts as unresponsive, even once a page is shown.
+
+* Source/WebKit/UIProcess/BackgroundProcessResponsivenessTimer.cpp:
+(WebKit::BackgroundProcessResponsivenessTimer::updateState):
+(WebKit::BackgroundProcessResponsivenessTimer::didReceiveBackgroundResponsivenessPong):
+---
+ .../BackgroundProcessResponsivenessTimer.cpp          | 11 +++++------
+ 1 file changed, 5 insertions(+), 6 deletions(-)
+
+diff --git a/Source/WebKit/UIProcess/BackgroundProcessResponsivenessTimer.cpp b/Source/WebKit/UIProcess/BackgroundProcessResponsivenessTimer.cpp
+index b84928c8079..14f50d8501f 100644
+--- a/Source/WebKit/UIProcess/BackgroundProcessResponsivenessTimer.cpp
++++ b/Source/WebKit/UIProcess/BackgroundProcessResponsivenessTimer.cpp
+@@ -54,7 +54,6 @@ void BackgroundProcessResponsivenessTimer::updateState()
+             m_responsivenessCheckTimer.stop();
+         }
+         m_timeoutTimer.stop();
+-        m_isResponsive = true;
+         return;
+     }
+ 
+@@ -64,12 +63,12 @@ void BackgroundProcessResponsivenessTimer::updateState()
+ 
+ void BackgroundProcessResponsivenessTimer::didReceiveBackgroundResponsivenessPong()
+ {
+-    if (!m_timeoutTimer.isActive())
+-        return;
+-
+-    m_timeoutTimer.stop();
+-    scheduleNextResponsivenessCheck();
++    if (m_timeoutTimer.isActive()) {
++        m_timeoutTimer.stop();
++        scheduleNextResponsivenessCheck();
++    }
+ 
++    // A late answer counts too, even after the checks stopped because a page of the process became visible.
+     setResponsive(true);
+ }
+ 
+-- 
+2.53.0
+

@@ -1,0 +1,138 @@
+From d84ea9207460112c046af06b14acf66ebe74e6ca Mon Sep 17 00:00:00 2001
+From: "Juan J. Sanchez" <jjsanchez@igalia.com>
+Date: Fri, 25 Dec 2026 11:42:18 +0100
+Subject: [PATCH] Hiding a page whose web process hangs makes it count as
+ responsive
+
+Need the bug URL (OOPS!).
+
+Reviewed by NOBODY (OOPS!).
+
+When a page is hidden, WebPageProxy stops the responsiveness timer of its web
+process, which is what an answer of the process does. So the page client hears
+that a process that hangs is responsive again, also for the other pages of that
+process. The events that the process has not answered hold back the next ones,
+which start the timer only as they are sent. So once the page is shown again, the
+client may never hear that it does not respond.
+
+The timer was stopped because it could have been started while the web process
+was told to update its backing store, which it may not answer for a hidden page.
+Nothing starts the timer for that any more, so leave it alone.
+
+The answer to an event of a page that was gone by then was ignored, so it did not
+stop the timer either. That did not show while hiding a page stopped the timer,
+but would leave the other pages of the process unresponsive. Stop the timer
+before looking for the page.
+
+* Source/WebKit/UIProcess/WebPageProxy.cpp:
+(WebKit::WebPageProxy::dispatchActivityStateChange):
+(WebKit::WebPageProxy::sendMouseEvent):
+(WebKit::WebPageProxy::sendKeyEvent):
+(WebKit::WebPageProxy::sendGestureEvent):
+(WebKit::WebPageProxy::handleTouchEvent):
+---
+ Source/WebKit/UIProcess/WebPageProxy.cpp | 32 +++++++++++-------------
+ 1 file changed, 15 insertions(+), 17 deletions(-)
+
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index 8e697c07f57..bfc8af5d3e5 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -4342,14 +4342,8 @@ void WebPageProxy::dispatchActivityStateChange()
+     if (changed & ActivityState::IsVisible) {
+         if (isViewVisible())
+             internals().visiblePageToken = protect(legacyMainFrameProcess())->visiblePageToken();
+-        else {
++        else
+             internals().visiblePageToken = nullptr;
+-
+-            // If we've started the responsiveness timer as part of telling the web process to update the backing store
+-            // state, it might not send back a reply (since it won't paint anything if the web page is hidden) so we
+-            // stop the unresponsiveness timer here.
+-            protect(legacyMainFrameProcess())->stopResponsivenessTimer();
+-        }
+     }
+ 
+     if ((changed & ActivityState::IsFocused) && isViewFocused())
+@@ -5416,6 +5410,10 @@ void WebPageProxy::sendMouseEvent(FrameIdentifier frameID, Ref<NativeWebMouseEve
+         internals().processAwaitingMouseEventReply = processContainingFrame(frameID)->coreProcessIdentifier();
+ 
+     sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::MouseEvent(frameID, WTF::move(event), WTF::move(sandboxExtensions)), [weakThis = WeakPtr { *this }, eventType, sentEvent = WTF::move(sentEvent), frameID](IPC::Connection* connection, bool handled, std::optional<RemoteUserInputEventData> remoteUserInputEventData) mutable {
++        // The web process answered, even if this page closed meanwhile. Other pages may share the process.
++        if (connection && eventType != WebEventType::MouseMove)
++            WebProcessProxy::fromConnection(*connection)->stopResponsivenessTimer();
++
+         RefPtr protectedThis = weakThis.get();
+         if (!protectedThis)
+             return;
+@@ -5442,15 +5440,11 @@ void WebPageProxy::sendMouseEvent(FrameIdentifier frameID, Ref<NativeWebMouseEve
+             remoteUserInputEventData = std::nullopt;
+ 
+         if (!isReplyForCurrentEvent) {
+-            if (eventType != WebEventType::MouseMove)
+-                WebProcessProxy::fromConnection(*connection)->stopResponsivenessTimer();
+             protectedThis->handleMouseEventReplyForParkedEvent(WTF::move(sentEvent), frameID, WTF::move(remoteUserInputEventData));
+             return;
+         }
+ 
+-        if (eventType != WebEventType::MouseMove)
+-            WebProcessProxy::fromConnection(*connection)->stopResponsivenessTimer();
+-        else if (!remoteUserInputEventData)
++        if (eventType == WebEventType::MouseMove && !remoteUserInputEventData)
+             protectedThis->mouseMoveWasHandledInFrame(frameID);
+ 
+         protectedThis->mouseEventHandlingCompleted(handled, WTF::move(remoteUserInputEventData));
+@@ -6054,6 +6048,10 @@ void WebPageProxy::sendKeyEvent(Ref<NativeWebKeyboardEvent>&& event)
+         targetFrame->notifyActivated(internals().lastActivationTimestamp);
+     Ref sentEvent = event;
+     sendWithAsyncReplyToProcessContainingFrame(targetFrameID, Messages::WebPage::KeyEvent(targetFrameID, WTF::move(event)), [weakThis = WeakPtr { *this }, weakTargetProcess = WeakPtr { targetProcess.get() }, sentEvent = WTF::move(sentEvent)](IPC::Connection* connection, bool handled) mutable {
++        // The web process answered, even if this page closed meanwhile. Other pages may share the process.
++        if (connection)
++            WebProcessProxy::fromConnection(*connection)->stopResponsivenessTimer();
++
+         RefPtr protectedThis = weakThis.get();
+         if (!protectedThis)
+             return;
+@@ -6077,7 +6075,6 @@ void WebPageProxy::sendKeyEvent(Ref<NativeWebKeyboardEvent>&& event)
+             });
+         }
+ 
+-        WebProcessProxy::fromConnection(*connection)->stopResponsivenessTimer();
+         if (isCurrentEvent(*protectedThis, sentEvent))
+             protectedThis->keyEventHandlingCompleted(handled);
+     });
+@@ -6223,6 +6220,9 @@ TrackingType WebPageProxy::touchEventTrackingType(const WebTouchEvent& touchStar
+ void WebPageProxy::sendGestureEvent(FrameIdentifier frameID, Ref<NativeWebGestureEvent>&& event)
+ {
+     sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::EventDispatcher::GestureEvent(frameID, webPageIDInProcess(processContainingFrame(frameID)), WTF::move(event)), [protectedThis = Ref { *this }, frameID](IPC::Connection* connection, std::optional<WebEventType>&& eventType, bool handled, std::optional<WebCore::RemoteUserInputEventData>&& remoteUserInputEventData) {
++        if (eventType && connection)
++            WebProcessProxy::fromConnection(*connection)->stopResponsivenessTimer();
++
+         if (!protectedThis->m_pageClient)
+             return;
+         if (!eventType)
+@@ -6234,8 +6234,6 @@ void WebPageProxy::sendGestureEvent(FrameIdentifier frameID, Ref<NativeWebGestur
+         if (remoteUserInputEventData && !protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID))
+             remoteUserInputEventData = std::nullopt;
+ 
+-        if (connection)
+-            WebProcessProxy::fromConnection(*connection)->stopResponsivenessTimer();
+         protectedThis->gestureEventHandlingCompleted(*eventType, handled, WTF::move(remoteUserInputEventData));
+     });
+ }
+@@ -6600,10 +6598,10 @@ void WebPageProxy::handleTouchEvent(IPC::Connection* connection, Ref<NativeWebTo
+         internals().touchEventQueue.append(event.copyRef());
+         protect(legacyMainFrameProcess())->startResponsivenessTimer();
+         sendWithAsyncReply(Messages::WebPage::TouchEvent(event.copyRef()), [this, protectedThis = Ref { *this }] (IPC::Connection* connection, std::optional<WebEventType> eventType, bool handled) {
+-            if (!m_pageClient)
+-                return;
+             if (eventType && connection)
+                 WebProcessProxy::fromConnection(*connection)->stopResponsivenessTimer();
++            if (!m_pageClient)
++                return;
+             touchEventHandlingCompleted(connection, eventType, handled);
+         });
+     } else {
+-- 
+2.53.0
+

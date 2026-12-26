@@ -1,0 +1,92 @@
+From 8d4526c35c4187a5183e9e377a498a210eda4cf9 Mon Sep 17 00:00:00 2001
+From: "Juan J. Sanchez" <jjsanchez@igalia.com>
+Date: Fri, 25 Dec 2026 11:42:18 +0100
+Subject: [PATCH] A click behind a mouse move does not start the
+ responsiveness timer
+
+Need the bug URL (OOPS!).
+
+Reviewed by NOBODY (OOPS!).
+
+Mouse events are sent to the web process one at a time, and a mouse move does
+not start the responsiveness timer, as it is no interaction. When the web
+process hangs, the move at the front of the queue is never answered, so a press
+that comes after it is never sent, and never starts the timer. The page client
+does not hear that the process is unresponsive, however often the user clicks.
+
+GTK and WPE send a move before the click that they make from a tap, so this is
+the case for every tap on a page that hangs, unless the page listens to touches
+there. Without a listener, the web process answers touches from its event
+dispatcher thread, even while its main thread hangs.
+
+Start the timer once an event waits behind one that was sent, even when that one
+is a move, and stop it with the answer to the move. The event behind it starts
+the timer again as it is sent. Leave the timer alone while the page shows an
+alert, a confirm or a prompt dialog, as the web process answers nothing until
+the dialog is answered.
+
+* Source/WebKit/Shared/NativeWebMouseEvent.h:
+(WebKit::NativeWebMouseEvent::usesResponsivenessTimer const):
+(WebKit::NativeWebMouseEvent::setUsesResponsivenessTimer):
+* Source/WebKit/UIProcess/WebPageProxy.cpp:
+(WebKit::WebPageProxy::sendMouseEvent):
+(WebKit::WebPageProxy::handleMouseEvent):
+---
+ Source/WebKit/Shared/NativeWebMouseEvent.h |  7 +++++++
+ Source/WebKit/UIProcess/WebPageProxy.cpp   | 13 +++++++++++--
+ 2 files changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/Source/WebKit/Shared/NativeWebMouseEvent.h b/Source/WebKit/Shared/NativeWebMouseEvent.h
+index 9040f27c3f4..43a736a7cc6 100644
+--- a/Source/WebKit/Shared/NativeWebMouseEvent.h
++++ b/Source/WebKit/Shared/NativeWebMouseEvent.h
+@@ -105,7 +105,14 @@ public:
+     const void* nativeEvent() const { return nullptr; }
+ #endif
+ 
++    // Whether the responsiveness timer waits for the answer to this event. Mouse moves don't start it, unless another
++    // event that does waits behind them.
++    bool usesResponsivenessTimer() const { return m_usesResponsivenessTimer || type() != WebEventType::MouseMove; }
++    void setUsesResponsivenessTimer() { m_usesResponsivenessTimer = true; }
++
+ private:
++    bool m_usesResponsivenessTimer { false };
++
+ #if USE(APPKIT)
+     NativeWebMouseEvent(WebMouseEventInit&&, NSEvent *);
+ 
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index bfc8af5d3e5..7e1de47691d 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -5411,7 +5411,7 @@ void WebPageProxy::sendMouseEvent(FrameIdentifier frameID, Ref<NativeWebMouseEve
+ 
+     sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::MouseEvent(frameID, WTF::move(event), WTF::move(sandboxExtensions)), [weakThis = WeakPtr { *this }, eventType, sentEvent = WTF::move(sentEvent), frameID](IPC::Connection* connection, bool handled, std::optional<RemoteUserInputEventData> remoteUserInputEventData) mutable {
+         // The web process answered, even if this page closed meanwhile. Other pages may share the process.
+-        if (connection && eventType != WebEventType::MouseMove)
++        if (connection && sentEvent->usesResponsivenessTimer())
+             WebProcessProxy::fromConnection(*connection)->stopResponsivenessTimer();
+ 
+         RefPtr protectedThis = weakThis.get();
+@@ -5509,8 +5509,17 @@ void WebPageProxy::handleMouseEvent(Ref<NativeWebMouseEvent>&& eventMoveIn)
+ 
+     if (eventType != WebEventType::MouseMove) {
+         auto awaitedProcess = internals().processAwaitingMouseEventReply;
+-        if (RefPtr process = awaitedProcess ? WebProcessProxy::processForIdentifier(*awaitedProcess) : nullptr)
++        if (RefPtr process = awaitedProcess ? WebProcessProxy::processForIdentifier(*awaitedProcess) : nullptr) {
+             process->send(Messages::WebPage::FlushDeferredDidReceiveMouseEvent(), webPageIDInProcess(*process));
++
++            // This event is only sent once the web process answers the one before. When that is a mouse move, which doesn't
++            // start the responsiveness timer, a process that never answers it would go unnoticed. A process that waits for
++            // the answer to a dialog doesn't answer either.
++            if (!m_isRunningModalJavaScriptDialog) {
++                Ref { internals().mouseEventQueue.first() }->setUsesResponsivenessTimer();
++                process->startResponsivenessTimer(WebProcessProxy::UseLazyStop::Yes);
++            }
++        }
+     }
+ 
+     if (internals().mouseEventQueue.size() == 1) // Otherwise, called from DidReceiveEvent message handler.
+-- 
+2.53.0
+

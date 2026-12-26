@@ -103,6 +103,11 @@ class Recipe(recipe.Recipe):
         'wpewebkit/0011-WPE-Follow-changes-of-the-refresh-rate-of-a-screen.patch',
         'wpewebkit/0012-WPE-Support-date-and-time-input-types.patch',
         'wpewebkit/0013-GTK-WPE-Clicks-and-context-menus-are-lost-while-a-to.patch',
+        'wpewebkit/0014-Hiding-a-page-whose-web-process-hangs-makes-it-count.patch',
+        'wpewebkit/0015-A-click-behind-a-mouse-move-does-not-start-the-respo.patch',
+        'wpewebkit/0016-A-hidden-page-found-unresponsive-stays-so-after-it-i.patch',
+        'wpewebkit/0017-A-page-paused-in-the-debugger-is-reported-as-unrespo.patch',
+        'wpewebkit/0018-A-touch-makes-a-web-process-that-hangs-count-as-resp.patch',
     ]
 
     files_libs = [
