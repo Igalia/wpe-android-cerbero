@@ -1,0 +1,183 @@
+From de15089eedda54725c51ea678792cec6eef05edd Mon Sep 17 00:00:00 2001
+From: "Juan J. Sanchez" <jjsanchez@igalia.com>
+Date: Sat, 26 Dec 2026 12:49:02 +0100
+Subject: [PATCH] [GTK][WPE] Add API to tell whether two views share a web
+ process Need the bug URL (OOPS!).
+
+Reviewed by NOBODY (OOPS!).
+
+webkit_web_view_terminate_web_process() ends every page that runs in the
+web process of the view, but an application could not tell which other
+views those are. One with a fixed number of web processes, as each is a
+service of the application on Android, ends those of hidden views before
+none is left, and could so end the page that the user looks at.
+
+It cannot know this from what it did itself. A view created with a
+related view leaves its process with some navigations, and unrelated
+views may meet in one: a view gets the process of a page that another
+one of the same site left, and that one joins it when it goes back.
+
+With this change, webkit_web_view_shares_web_process() tells whether the
+page of another view runs or loads in the web process of the view, so
+that terminating it ends that page too. A page of the view that loads in
+another process does not count, as terminating only drops that load.
+
+Test: Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitWebView.cpp
+
+* Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp:
+(webkit_web_view_shares_web_process):
+* Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in:
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitWebView.cpp:
+(viewsShareWebProcess):
+(testWebViewSharesWebProcess):
+(testWebViewSharesWebProcessUnrelated):
+(beforeAll):
+---
+ .../UIProcess/API/glib/WebKitWebView.cpp      | 38 ++++++++++++
+ .../UIProcess/API/glib/WebKitWebView.h.in     |  4 ++
+ .../WKWebView/glib/TestWebKitWebView.cpp      | 58 +++++++++++++++++++
+ 3 files changed, 100 insertions(+)
+
+diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp b/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
+index 788f8447ffe..466cde5c3f8 100644
+--- a/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
++++ b/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
+@@ -5970,6 +5970,44 @@ void webkit_web_view_terminate_web_process(WebKitWebView* webView)
+     }
+ }
+ 
++/**
++ * webkit_web_view_shares_web_process:
++ * @web_view: a #WebKitWebView
++ * @other_view: another #WebKitWebView
++ *
++ * Get whether the page of @other_view runs or loads in the web process of @web_view.
++ *
++ * webkit_web_view_terminate_web_process() on @web_view then ends the page of @other_view too.
++ * This is so for a view created with a related view, until one of them moves to another web process.
++ * Views that are not related may also share one, as when both show the same site and one of them
++ * went back to it. It may change each time one of the views loads a page, so do not keep the result.
++ *
++ * While a view loads a page in another web process, its own is still that of the page it shows. A view
++ * shares none if its web process ended, or if it has no related view and loaded nothing yet.
++ *
++ * Returns: %TRUE if the page of @other_view is in the web process of @web_view, or %FALSE otherwise.
++ *
++ * Since: 2.56
++ */
++gboolean webkit_web_view_shares_web_process(WebKitWebView* webView, WebKitWebView* otherView)
++{
++    g_return_val_if_fail(WEBKIT_IS_WEB_VIEW(webView), FALSE);
++    g_return_val_if_fail(WEBKIT_IS_WEB_VIEW(otherView), FALSE);
++
++    // A web process that ended runs no page, though its pages keep it. Views that loaded nothing yet have the same
++    // placeholder for one, which is never launched and counts as ended.
++    Ref process = getPage(webView).legacyMainFrameProcess();
++    if (process->state() == WebKit::WebProcessProxy::State::Terminated)
++        return FALSE;
++
++    Ref otherPage = getPage(otherView);
++    bool found = false;
++    process->forEachWebPage([&](auto& page, auto) {
++        found |= &page == otherPage.ptr();
++    });
++    return found;
++}
++
+ /**
+  * webkit_web_view_set_cors_allowlist:
+  * @web_view: a #WebKitWebView
+diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in b/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in
+index e2c900d14e1..aba6cb4d78d 100644
+--- a/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in
++++ b/Source/WebKit/UIProcess/API/glib/WebKitWebView.h.in
+@@ -922,6 +922,10 @@ webkit_web_view_get_is_web_process_responsive        (WebKitWebView
+ WEBKIT_API void
+ webkit_web_view_terminate_web_process                (WebKitWebView             *web_view);
+ 
++WEBKIT_API gboolean
++webkit_web_view_shares_web_process                   (WebKitWebView             *web_view,
++                                                      WebKitWebView             *other_view);
++
+ WEBKIT_API WebKitMediaCaptureState
+ webkit_web_view_get_camera_capture_state             (WebKitWebView             *web_view);
+ 
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitWebView.cpp b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitWebView.cpp
+index 187088fc32c..247305ed5ea 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitWebView.cpp
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestWebKitWebView.cpp
+@@ -2301,6 +2301,62 @@ static void testWebViewIsWebProcessResponsive(WebViewTest* test, gconstpointer)
+ }
+ #endif // NDEBUG
+ 
++static bool viewsShareWebProcess(WebKitWebView* webView, WebKitWebView* otherView)
++{
++    auto shares = webkit_web_view_shares_web_process(webView, otherView);
++    g_assert_cmpint(shares, ==, webkit_web_view_shares_web_process(otherView, webView));
++    return shares;
++}
++
++static void testWebViewSharesWebProcess(WebViewTest* test, gconstpointer)
++{
++    // Views that are not related have no web process until they load something.
++    auto unrelatedView = test->createWebView("web-context", test->m_webContext.get(), nullptr);
++    g_assert_false(viewsShareWebProcess(test->webView(), unrelatedView.get()));
++
++    test->loadHtml("<html></html>", nullptr);
++    test->waitUntilLoadFinished();
++    g_assert_false(viewsShareWebProcess(test->webView(), unrelatedView.get()));
++    webkit_web_view_load_html(unrelatedView.get(), "<html></html>", nullptr);
++    g_assert_false(viewsShareWebProcess(test->webView(), unrelatedView.get()));
++
++    auto relatedView = test->createWebView("related-view", test->webView(), nullptr);
++    g_assert_true(viewsShareWebProcess(test->webView(), relatedView.get()));
++    g_assert_false(viewsShareWebProcess(relatedView.get(), unrelatedView.get()));
++
++    // The web process ends for both, and the one that the first view gets with its next load is its own.
++    test->m_expectedWebProcessCrash = true;
++    webkit_web_view_terminate_web_process(relatedView.get());
++    g_assert_false(viewsShareWebProcess(test->webView(), relatedView.get()));
++    test->loadHtml("<html></html>", nullptr);
++    test->waitUntilLoadFinished();
++    g_assert_false(viewsShareWebProcess(test->webView(), relatedView.get()));
++}
++
++static void testWebViewSharesWebProcessUnrelated(WebViewTest* test, gconstpointer)
++{
++    auto unrelatedView = test->createWebView("web-context", test->m_webContext.get(), nullptr);
++    g_signal_connect(unrelatedView.get(), "load-changed", G_CALLBACK(+[](WebKitWebView*, WebKitLoadEvent event, WebViewTest* test) {
++        if (event == WEBKIT_LOAD_FINISHED)
++            test->quitMainLoop();
++    }), test);
++
++    // The view leaves a page, whose web process goes to the next view that loads one of that site.
++    test->loadURI(gServer->getURIForPath("/"));
++    test->waitUntilLoadFinished();
++    GUniquePtr<char> otherSite(g_strdup_printf("http://localhost:%u/", gServer->port()));
++    test->loadURI(otherSite.get());
++    test->waitUntilLoadFinished();
++    webkit_web_view_load_uri(unrelatedView.get(), gServer->getURIForPath("/").legacyCStringPointer());
++    g_main_loop_run(test->m_mainLoop);
++    g_assert_false(viewsShareWebProcess(test->webView(), unrelatedView.get()));
++
++    // Going back to that page leads the view to its web process again.
++    test->goBack();
++    test->waitUntilLoadFinished();
++    g_assert_true(viewsShareWebProcess(test->webView(), unrelatedView.get()));
++}
++
+ static void testWebViewBackgroundColor(WebViewTest* test, gconstpointer)
+ {
+ #if PLATFORM(GTK)
+@@ -2940,6 +2996,8 @@ void beforeAll()
+     WebViewTest::add("WebKitWebView", "is-web-process-responsive", testWebViewIsWebProcessResponsive);
+     WebViewTerminateWebProcessTest::add("WebKitWebView", "terminate-unresponsive-web-process", testWebViewTerminateUnresponsiveWebProcess);
+ #endif
++    WebViewTest::add("WebKitWebView", "shares-web-process", testWebViewSharesWebProcess);
++    WebViewTest::add("WebKitWebView", "shares-web-process-unrelated", testWebViewSharesWebProcessUnrelated);
+     WebViewTest::add("WebKitWebView", "cors-allowlist", testWebViewCORSAllowlist);
+     WebViewTest::add("WebKitWebView", "default-content-security-policy", testWebViewDefaultContentSecurityPolicy);
+     WebViewTest::add("WebKitWebView", "web-extension-mode", testWebViewWebExtensionMode);
+-- 
+2.53.0
+
