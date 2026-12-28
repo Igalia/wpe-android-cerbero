@@ -1,0 +1,164 @@
+From feefcd3b2856f3372c7558700d133b66cdedb45d Mon Sep 17 00:00:00 2001
+From: "Alejandro G. Castro" <alex@igalia.com>
+Date: Mon, 28 Dec 2026 14:30:42 +0100
+Subject: [PATCH] [CoordinatedGraphics] Tell the end of a scroll that goes to a
+ snap point https://bugs.webkit.org/show_bug.cgi?id=TODO
+
+Reviewed by NOBODY (OOPS!).
+
+A page with snap points never got scrollend after a drag. The end of a scroll isn't told
+while it snaps, and only an event of the gesture updated whether it does. So it still
+said that it snapped when the animation that goes to the snap point ended. Update it
+there too.
+
+Test: fast/events/touch/touch-pan-that-snaps-fires-scrollend.html
+
+* LayoutTests/fast/events/touch/touch-pan-that-snaps-fires-scrollend-expected.txt: Added.
+* LayoutTests/fast/events/touch/touch-pan-that-snaps-fires-scrollend.html: Added.
+* LayoutTests/platform/gtk/TestExpectations:
+* Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp:
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::didStopAnimatedScroll):
+* Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h:
+---
+ ...an-that-snaps-fires-scrollend-expected.txt | 12 ++++
+ .../touch-pan-that-snaps-fires-scrollend.html | 63 +++++++++++++++++++
+ LayoutTests/platform/gtk/TestExpectations     |  1 +
+ ...ngTreeScrollingNodeDelegateCoordinated.cpp |  8 +++
+ ...lingTreeScrollingNodeDelegateCoordinated.h |  1 +
+ 5 files changed, 85 insertions(+)
+ create mode 100644 LayoutTests/fast/events/touch/touch-pan-that-snaps-fires-scrollend-expected.txt
+ create mode 100644 LayoutTests/fast/events/touch/touch-pan-that-snaps-fires-scrollend.html
+
+diff --git a/LayoutTests/fast/events/touch/touch-pan-that-snaps-fires-scrollend-expected.txt b/LayoutTests/fast/events/touch/touch-pan-that-snaps-fires-scrollend-expected.txt
+new file mode 100644
+index 000000000000..84a7b72318cb
+--- /dev/null
++++ b/LayoutTests/fast/events/touch/touch-pan-that-snaps-fires-scrollend-expected.txt
+@@ -0,0 +1,12 @@
++Tests that scrollend is fired when a page goes to a snap point after a touch pan, and not before.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS window.scrollY > 20 is true
++PASS positions.length > 0 became true
++PASS positions.join() is "0"
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/fast/events/touch/touch-pan-that-snaps-fires-scrollend.html b/LayoutTests/fast/events/touch/touch-pan-that-snaps-fires-scrollend.html
+new file mode 100644
+index 000000000000..f4f730363e1b
+--- /dev/null
++++ b/LayoutTests/fast/events/touch/touch-pan-that-snaps-fires-scrollend.html
+@@ -0,0 +1,63 @@
++<!DOCTYPE html> <!-- webkit-test-runner [ AsyncFrameScrollingEnabled=true AsyncOverflowScrollingEnabled=true ] -->
++<html>
++<head>
++<script src="../../../resources/js-test.js"></script>
++<script src="../../../resources/ui-helper.js"></script>
++<style>
++html {
++    scroll-snap-type: y mandatory;
++}
++
++body {
++    margin: 0;
++}
++
++.panel {
++    height: 100vh;
++    scroll-snap-align: start;
++}
++</style>
++</head>
++<body>
++<div class="panel"></div>
++<div class="panel"></div>
++<div class="panel"></div>
++<div id="console"></div>
++<script>
++description("Tests that scrollend is fired when a page goes to a snap point after a touch pan, and not before.");
++window.jsTestIsAsync = true;
++
++const positions = [];
++document.addEventListener("scrollend", () => positions.push(window.scrollY));
++
++window.addEventListener("load", async () => {
++    if (!window.eventSender) {
++        debug("This test requires WebKitTestRunner.");
++        finishJSTest();
++        return;
++    }
++
++    await UIHelper.renderingComplete();
++
++    eventSender.addTouchPoint(100, 300);
++    await eventSender.asyncTouchStart();
++    for (let y = 280; y >= 220; y -= 20) {
++        eventSender.updateTouchPoint(0, 100, y);
++        await eventSender.asyncTouchMove();
++        await UIHelper.renderingUpdate();
++    }
++    // The finger rests, for the pan to end without a fling.
++    await UIHelper.delayFor(300);
++    shouldBeTrue("window.scrollY > 20");
++
++    eventSender.releaseTouchPoint(0);
++    await eventSender.asyncTouchEnd();
++    await shouldBecomeEqual("positions.length > 0", "true");
++    await UIHelper.renderingComplete();
++    shouldBeEqualToString("positions.join()", "0");
++
++    finishJSTest();
++});
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/platform/gtk/TestExpectations b/LayoutTests/platform/gtk/TestExpectations
+index 7e5e9c2804c2..8e726c9d0201 100644
+--- a/LayoutTests/platform/gtk/TestExpectations
++++ b/LayoutTests/platform/gtk/TestExpectations
+@@ -1313,6 +1313,7 @@ webkit.org/b/332352 fast/events/touch/touch-action-in-scrolled-overflow.html [ F
+ webkit.org/b/332352 fast/events/touch/touch-pan-of-one-move-ends.html [ Failure ]
+ webkit.org/b/332352 fast/events/touch/touch-cancel-ends-scroll.html [ Failure ]
+ webkit.org/b/332352 fast/events/touch/touch-pan-stops-smooth-scroll.html [ Failure ]
++webkit.org/b/332352 fast/events/touch/touch-pan-that-snaps-fires-scrollend.html [ Failure ]
+ 
+ webkit.org/b/330505 [ Debug ] imported/w3c/web-platform-tests/hr-time/idlharness.any.serviceworker.html [ Failure Pass ]
+ 
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
+index d47ebc82f7f8..6f25e9863783 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
+@@ -95,6 +95,14 @@ bool ScrollingTreeScrollingNodeDelegateCoordinated::handleWheelEvent(const Platf
+     return handled;
+ }
+ 
++void ScrollingTreeScrollingNodeDelegateCoordinated::didStopAnimatedScroll()
++{
++    // The end of a scroll isn't told while it snaps, and this can be the end of the animation that went to the snap point.
++    if (!m_scrollController.isScrollSnapInProgress())
++        scrollingNode()->setScrollSnapInProgress(false);
++    ThreadedScrollingTreeScrollingNodeDelegate::didStopAnimatedScroll();
++}
++
+ float ScrollingTreeScrollingNodeDelegateCoordinated::contentsScale() const
+ {
+     RefPtr layer = static_cast<CoordinatedPlatformLayer*>(scrollingNode()->scrolledContentsLayer());
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h
+index 446a1c7ad8f4..b4f3b8265c1c 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h
+@@ -57,6 +57,7 @@ private:
+ 
+     // ScrollingEffectsControllerClient.
+     bool scrollAnimationEnabled() const final { return m_scrollAnimatorEnabled; }
++    void didStopAnimatedScroll() final;
+ 
+     // The part of a drag that didn't make a whole device pixel yet.
+     FloatSize m_scrollRemainder;
+-- 
+2.53.0
+

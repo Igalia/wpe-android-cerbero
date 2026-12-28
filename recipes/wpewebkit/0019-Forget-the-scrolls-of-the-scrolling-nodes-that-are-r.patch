@@ -1,0 +1,86 @@
+From 5c032f82e938794dbc82e2969b5d132b2723a329 Mon Sep 17 00:00:00 2001
+From: "Alejandro G. Castro" <alex@igalia.com>
+Date: Mon, 28 Dec 2026 11:42:29 +0100
+Subject: [PATCH] Forget the scrolls of the scrolling nodes that are removed
+ https://bugs.webkit.org/show_bug.cgi?id=TODO
+
+Reviewed by NOBODY (OOPS!).
+
+When a node was removed during a drag or a scroll animation, for example because the page
+takes away a panel while a finger moves it, its identifier stayed for good among those of
+the nodes that scroll, as nothing ended the scroll. The display refreshes for the
+animation went on too. Take it out with the node.
+
+When the page is destroyed, the coordinator has no scrolling tree any more by the time that
+this ends the last animation, so don't assert it there.
+
+* Source/WebCore/page/scrolling/ScrollingTree.cpp:
+(WebCore::ScrollingTree::removeNode):
+(WebCore::ScrollingTree::removeAllNodes):
+* Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp:
+(WebCore::ScrollingTreeCoordinated::hasNodeWithAnimatedScrollChanged):
+* Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ScrollingCoordinatorCoordinated.cpp:
+(WebKit::ScrollingCoordinatorCoordinated::hasNodeWithAnimatedScrollChanged):
+---
+ Source/WebCore/page/scrolling/ScrollingTree.cpp           | 8 ++++++++
+ .../scrolling/coordinated/ScrollingTreeCoordinated.cpp    | 3 ++-
+ .../ScrollingCoordinatorCoordinated.cpp                   | 3 ++-
+ 3 files changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/Source/WebCore/page/scrolling/ScrollingTree.cpp b/Source/WebCore/page/scrolling/ScrollingTree.cpp
+index 60d76a364273..00e0a8a5f08d 100644
+--- a/Source/WebCore/page/scrolling/ScrollingTree.cpp
++++ b/Source/WebCore/page/scrolling/ScrollingTree.cpp
+@@ -420,6 +420,11 @@ void ScrollingTree::removeNode(ScrollingNodeID nodeID, ScrollingTreeFrameHosting
+                 nodeList->value.remove(nodeID);
+         }
+         removeFromActiveNodes(*node);
++        {
++            Locker locker { m_treeStateLock };
++            m_treeState.nodesWithActiveUserScrolls.remove(nodeID);
++        }
++        setScrollAnimationInProgressForNode(nodeID, false);
+         if (hostingNode)
+             hostingNode->removeHostedChild(*node);
+         node->willBeDestroyed();
+@@ -751,6 +756,9 @@ void ScrollingTree::removeAllNodes()
+     // Every node is going away, so no entry in the active sets can still be resolved via nodeForID().
+     m_activePositionedNodes.clear();
+     m_activeOverflowScrollProxyNodes.clear();
++    ScrollingTree::clearNodesWithUserScrollInProgress();
++    for (auto nodeID : nodesWithActiveScrollAnimations())
++        setScrollAnimationInProgressForNode(nodeID, false);
+ 
+     for (auto iter : nodes)
+         Ref { iter.value }->willBeDestroyed();
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp
+index ad384c1027a7..c133b752697d 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp
+@@ -312,7 +312,8 @@ RefPtr<ScrollingTreeNode> ScrollingTreeCoordinated::scrollingNodeForPoint(FloatP
+ #if HAVE(DISPLAY_LINK)
+ void ScrollingTreeCoordinated::hasNodeWithAnimatedScrollChanged(bool hasNodeWithAnimatedScroll)
+ {
+-    ASSERT(ScrollingThread::isCurrentThread());
++    // The main thread gets here when it removes the last animated node, with the tree locked.
++    ASSERT(ScrollingThread::isCurrentThread() || (isMainThread() && !hasNodeWithAnimatedScroll));
+ 
+     if (hasNodeWithAnimatedScroll)
+         didScheduleRenderingUpdate();
+diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ScrollingCoordinatorCoordinated.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ScrollingCoordinatorCoordinated.cpp
+index c817174e2edd..186a203d97a8 100644
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ScrollingCoordinatorCoordinated.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ScrollingCoordinatorCoordinated.cpp
+@@ -59,7 +59,8 @@ void ScrollingCoordinatorCoordinated::pageDestroyed()
+ #if HAVE(DISPLAY_LINK)
+ void ScrollingCoordinatorCoordinated::hasNodeWithAnimatedScrollChanged(bool haveAnimatedScrollingNodes)
+ {
+-    ASSERT(scrollingTree());
++    // When the page is destroyed, the tree is released before its nodes are removed, which ends their animations.
++    ASSERT(scrollingTree() || !haveAnimatedScrollingNodes);
+     RefPtr connection = WebProcess::singleton().parentProcessConnection();
+     if (!connection)
+         return;
+-- 
+2.53.0
+

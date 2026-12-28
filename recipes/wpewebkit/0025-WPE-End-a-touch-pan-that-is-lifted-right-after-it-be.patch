@@ -1,0 +1,141 @@
+From 127db52e2b8b35f3e81a13e04bdd19c99ad00785 Mon Sep 17 00:00:00 2001
+From: "Alejandro G. Castro" <alex@igalia.com>
+Date: Mon, 28 Dec 2026 11:42:30 +0100
+Subject: [PATCH] [WPE] End a touch pan that is lifted right after it began
+ https://bugs.webkit.org/show_bug.cgi?id=TODO
+
+Reviewed by NOBODY (OOPS!).
+
+When a finger is lifted right after the move that starts a pan, the gesture controller
+still says that the drag begins, so the touch up was sent to the page as another beginning
+of the scroll. The scroll never ended: there was no fling, and a scroller stayed between
+two snap points.
+
+Test: fast/events/touch/touch-pan-of-one-move-ends.html
+
+* LayoutTests/fast/events/touch/touch-pan-of-one-move-ends-expected.txt: Added.
+* LayoutTests/fast/events/touch/touch-pan-of-one-move-ends.html: Added.
+* LayoutTests/platform/gtk/TestExpectations:
+* Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.cpp:
+(WKWPE::ViewPlatform::handleGesture):
+---
+ .../touch-pan-of-one-move-ends-expected.txt   | 11 ++++
+ .../touch/touch-pan-of-one-move-ends.html     | 56 +++++++++++++++++++
+ LayoutTests/platform/gtk/TestExpectations     |  1 +
+ .../UIProcess/API/wpe/WPEWebViewPlatform.cpp  |  7 ++-
+ 4 files changed, 72 insertions(+), 3 deletions(-)
+ create mode 100644 LayoutTests/fast/events/touch/touch-pan-of-one-move-ends-expected.txt
+ create mode 100644 LayoutTests/fast/events/touch/touch-pan-of-one-move-ends.html
+
+diff --git a/LayoutTests/fast/events/touch/touch-pan-of-one-move-ends-expected.txt b/LayoutTests/fast/events/touch/touch-pan-of-one-move-ends-expected.txt
+new file mode 100644
+index 000000000000..9e50a3df637b
+--- /dev/null
++++ b/LayoutTests/fast/events/touch/touch-pan-of-one-move-ends-expected.txt
+@@ -0,0 +1,11 @@
++Tests that a touch pan ends when its touch is lifted right after the move that starts it: scroll snapping waits for the end of the pan.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS scroller.scrollTop > 20 is true
++PASS scroller.scrollTop became 0
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/fast/events/touch/touch-pan-of-one-move-ends.html b/LayoutTests/fast/events/touch/touch-pan-of-one-move-ends.html
+new file mode 100644
+index 000000000000..d12ebe2c3d45
+--- /dev/null
++++ b/LayoutTests/fast/events/touch/touch-pan-of-one-move-ends.html
+@@ -0,0 +1,56 @@
++<!DOCTYPE html> <!-- webkit-test-runner [ AsyncFrameScrollingEnabled=true AsyncOverflowScrollingEnabled=true ] -->
++<html>
++<head>
++<script src="../../../resources/js-test.js"></script>
++<script src="../../../resources/ui-helper.js"></script>
++<style>
++#scroller {
++    position: absolute;
++    top: 0;
++    left: 0;
++    width: 300px;
++    height: 300px;
++    overflow: scroll;
++    scroll-snap-type: y mandatory;
++}
++
++#scroller > div {
++    height: 300px;
++    scroll-snap-align: start;
++}
++</style>
++</head>
++<body>
++<div id="scroller"><div></div><div></div><div></div></div>
++<div id="console" style="position: absolute; top: 300px"></div>
++<script>
++description("Tests that a touch pan ends when its touch is lifted right after the move that starts it: scroll snapping waits for the end of the pan.");
++window.jsTestIsAsync = true;
++
++const scroller = document.getElementById("scroller");
++
++window.addEventListener("load", async () => {
++    if (!window.eventSender) {
++        debug("This test requires WebKitTestRunner.");
++        finishJSTest();
++        return;
++    }
++
++    await UIHelper.renderingComplete();
++
++    eventSender.addTouchPoint(100, 200);
++    await eventSender.asyncTouchStart();
++    eventSender.updateTouchPoint(0, 100, 150);
++    await eventSender.asyncTouchMove();
++    await UIHelper.renderingComplete();
++    shouldBeTrue("scroller.scrollTop > 20");
++
++    eventSender.releaseTouchPoint(0);
++    await eventSender.asyncTouchEnd();
++    await shouldBecomeEqual("scroller.scrollTop", "0");
++
++    finishJSTest();
++});
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/platform/gtk/TestExpectations b/LayoutTests/platform/gtk/TestExpectations
+index 45bf61602c3f..d90750626933 100644
+--- a/LayoutTests/platform/gtk/TestExpectations
++++ b/LayoutTests/platform/gtk/TestExpectations
+@@ -1310,6 +1310,7 @@ webkit.org/b/330280 fast/events/touch/tap-with-prevented-touchmove-within-thresh
+ webkit.org/b/332352 fast/events/touch/touch-action-pan-directions.html [ Failure ]
+ webkit.org/b/332352 fast/events/touch/touch-action-added-after-load.html [ Failure ]
+ webkit.org/b/332352 fast/events/touch/touch-action-in-scrolled-overflow.html [ Failure ]
++webkit.org/b/332352 fast/events/touch/touch-pan-of-one-move-ends.html [ Failure ]
+ 
+ webkit.org/b/330505 [ Debug ] imported/w3c/web-platform-tests/hr-time/idlharness.any.serviceworker.html [ Failure Pass ]
+ 
+diff --git a/Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.cpp b/Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.cpp
+index 21fa250a11f7..102d56f1f994 100644
+--- a/Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.cpp
++++ b/Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.cpp
+@@ -572,9 +572,10 @@ void ViewPlatform::handleGesture(WPEEvent* event)
+             cancelLongPress();
+ #endif // ENABLE(CONTEXT_MENUS)
+ 
+-            auto phase = wpe_gesture_controller_is_drag_begin(gestureController)
+-                ? WebWheelEvent::Phase::Began
+-                : (wpe_event_get_event_type(event) == WPE_EVENT_TOUCH_UP) ? WebWheelEvent::Phase::Ended : WebWheelEvent::Phase::Changed;
++            // The gesture controller still says that the drag begins when the touch is lifted right after that.
++            auto phase = wpe_event_get_event_type(event) == WPE_EVENT_TOUCH_UP
++                ? WebWheelEvent::Phase::Ended
++                : wpe_gesture_controller_is_drag_begin(gestureController) ? WebWheelEvent::Phase::Began : WebWheelEvent::Phase::Changed;
+ 
+             // The last WPE_EVENT_TOUCH_UP will normally be preceded by a WPE_EVENT_TOUCH_MOVE with both
+             // reporting the same position. In case a platform implementation would not do that, the deltas
+-- 
+2.53.0
+

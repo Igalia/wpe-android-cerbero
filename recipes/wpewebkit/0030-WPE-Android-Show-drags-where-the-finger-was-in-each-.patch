@@ -1,0 +1,884 @@
+From 8af55065faa306d200824f342bf7781cad69f8f0 Mon Sep 17 00:00:00 2001
+From: "Alejandro G. Castro" <alex@igalia.com>
+Date: Mon, 28 Dec 2026 14:31:06 +0100
+Subject: [PATCH] [WPE][Android] Show drags where the finger was in each
+ refresh https://bugs.webkit.org/show_bug.cgi?id=TODO
+
+Reviewed by NOBODY (OOPS!).
+
+A drag moved the page when each of its events got to the scrolling thread. They come from
+the application at irregular times, so between two display refreshes there could be none,
+or two, and a finger that moved steadily moved the page in uneven steps: nothing in a
+refresh, and twice as much in the next one.
+
+Android tells in each refresh where the finger was 5 ms before it. Keep the last of those
+positions with their times, and in each refresh move the page to where the finger was one
+refresh and 5 ms before, which is known by then. The page isn't later than it was before,
+as an event was already shown in the refresh after it. The end of the drag waits until its
+last movement was shown, and the fling goes on from there, as late as the drag.
+
+When a script scrolls during the drag, its scroll replaces the movements that weren't shown
+yet. The drag tells its beginning and its end by itself, as its events don't start
+animations any more: scrollend was fired at each of them, and now once, at the end.
+
+The other ports don't get their events in step with the display, so they go on as before.
+
+Test: Tools/TestWebKitAPI/Tests/WebCore/glib/DragResampler.cpp
+
+* Source/WebCore/page/scrolling/coordinated/DragResampler.cpp: Added.
+(WebCore::DragResampler::start):
+(WebCore::DragResampler::append):
+(WebCore::DragResampler::stop):
+(WebCore::DragResampler::advanceTo):
+* Source/WebCore/page/scrolling/coordinated/DragResampler.h: Added.
+* Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp:
+(WebCore::ScrollingTreeCoordinated::dragLatency):
+* Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.h:
+* Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp:
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::handleWheelEvent):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::dragLatency const):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::handleResampledDragEvent):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::immediateScrollBy):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::scrollOffset const):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::kineticScrollStartTime const):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::startAnimatedScrollToPosition):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::stopAnimatedScroll):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::serviceScrollAnimation):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::serviceDrag):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::scrollDragTo):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::stopDrag):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::finishDrag):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::didEndDrag):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::prepareDragForScriptScroll):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::clearDrag):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::startAnimationCallback):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::stopAnimationCallback):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::updateNeedsDisplayRefreshes):
+* Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h:
+* Source/WebCore/platform/CoordinatedGraphics.cmake:
+* Source/WebCore/platform/ScrollAnimationKinetic.cpp:
+(WebCore::ScrollAnimationKinetic::startAnimatedScrollWithInitialVelocity):
+* Source/WebCore/platform/ScrollAnimationKinetic.h:
+* Source/WebCore/platform/ScrollingEffectsController.cpp:
+(WebCore::ScrollingEffectsController::processWheelEventForKineticScrolling):
+* Source/WebCore/platform/ScrollingEffectsController.h:
+(WebCore::ScrollingEffectsControllerClient::kineticScrollStartTime const):
+* Source/WebCore/platform/android/ScrollAnimationKineticAndroid.cpp:
+(WebCore::ScrollAnimationKineticAndroid::startAnimatedScrollWithInitialVelocity):
+* Source/WebCore/platform/android/ScrollAnimationKineticAndroid.h:
+* Tools/TestWebKitAPI/PlatformGTK.cmake:
+* Tools/TestWebKitAPI/PlatformWPE.cmake:
+* Tools/TestWebKitAPI/Tests/WebCore/glib/DragResampler.cpp: Added.
+(TestWebKitAPI::at):
+(TestWebKitAPI::TEST(DragResampler, InterpolatesBetweenEvents)):
+(TestWebKitAPI::TEST(DragResampler, RestsWhereTheFingerStopped)):
+(TestWebKitAPI::TEST(DragResampler, EventsOfTheSameTime)):
+(TestWebKitAPI::TEST(DragResampler, DoesNotGoBack)):
+(TestWebKitAPI::TEST(DragResampler, SteadyFingerMovesInEvenSteps)):
+* Tools/TestWebKitAPI/Tests/WebCore/glib/ScrollAnimationKineticAndroid.cpp:
+---
+ .../scrolling/coordinated/DragResampler.cpp   |  75 +++++++
+ .../scrolling/coordinated/DragResampler.h     |  59 +++++
+ .../coordinated/ScrollingTreeCoordinated.cpp  |  13 ++
+ .../coordinated/ScrollingTreeCoordinated.h    |   4 +
+ ...ngTreeScrollingNodeDelegateCoordinated.cpp | 207 +++++++++++++++++-
+ ...lingTreeScrollingNodeDelegateCoordinated.h |  36 ++-
+ .../platform/CoordinatedGraphics.cmake        |   2 +
+ .../platform/ScrollAnimationKinetic.cpp       |   4 +-
+ .../WebCore/platform/ScrollAnimationKinetic.h |   2 +-
+ .../platform/ScrollingEffectsController.cpp   |   4 +-
+ .../platform/ScrollingEffectsController.h     |   3 +
+ .../android/ScrollAnimationKineticAndroid.cpp |   4 +-
+ .../android/ScrollAnimationKineticAndroid.h   |   2 +-
+ Tools/TestWebKitAPI/PlatformGTK.cmake         |   1 +
+ Tools/TestWebKitAPI/PlatformWPE.cmake         |   1 +
+ .../Tests/WebCore/glib/DragResampler.cpp      | 121 ++++++++++
+ .../glib/ScrollAnimationKineticAndroid.cpp    |   6 +-
+ 17 files changed, 528 insertions(+), 16 deletions(-)
+ create mode 100644 Source/WebCore/page/scrolling/coordinated/DragResampler.cpp
+ create mode 100644 Source/WebCore/page/scrolling/coordinated/DragResampler.h
+ create mode 100644 Tools/TestWebKitAPI/Tests/WebCore/glib/DragResampler.cpp
+
+diff --git a/Source/WebCore/page/scrolling/coordinated/DragResampler.cpp b/Source/WebCore/page/scrolling/coordinated/DragResampler.cpp
+new file mode 100644
+index 000000000000..a6480cf35816
+--- /dev/null
++++ b/Source/WebCore/page/scrolling/coordinated/DragResampler.cpp
+@@ -0,0 +1,75 @@
++/*
++ * Copyright (C) 2026 Igalia S.L.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "DragResampler.h"
++
++#include <algorithm>
++
++namespace WebCore {
++
++void DragResampler::start(MonotonicTime time)
++{
++    m_samples.clear();
++    m_samples.append({ time, { } });
++    m_currentTime = time;
++}
++
++void DragResampler::append(MonotonicTime time, const FloatSize& delta)
++{
++    ASSERT(isActive());
++    auto total = m_samples.last().total + delta;
++    if (m_samples.size() == maximumSamples)
++        m_samples.removeAt(0);
++    m_samples.append({ std::max(time, m_samples.last().time), total });
++}
++
++void DragResampler::stop()
++{
++    m_samples.clear();
++}
++
++FloatSize DragResampler::advanceTo(MonotonicTime time)
++{
++    ASSERT(isActive());
++
++    // The time can be earlier than the last one when the interval between display refreshes seems longer, after some
++    // of them were missed. That isn't to move the page back.
++    time = m_currentTime = std::max(m_currentTime, time);
++
++    auto next = std::ranges::upper_bound(m_samples, time, { }, &Sample::time);
++    if (next == m_samples.begin())
++        return m_samples.first().total;
++
++    // Later than the last event, the finger may have stopped, as a finger at rest sends no events. Going on with its
++    // speed would move the page ahead of it, and back again when it is lifted.
++    if (next == m_samples.end())
++        return m_samples.last().total;
++
++    auto& previous = *std::prev(next);
++    return previous.total + (next->total - previous.total) * static_cast<float>((time - previous.time) / (next->time - previous.time));
++}
++
++} // namespace WebCore
+diff --git a/Source/WebCore/page/scrolling/coordinated/DragResampler.h b/Source/WebCore/page/scrolling/coordinated/DragResampler.h
+new file mode 100644
+index 000000000000..78efde804abe
+--- /dev/null
++++ b/Source/WebCore/page/scrolling/coordinated/DragResampler.h
+@@ -0,0 +1,59 @@
++/*
++ * Copyright (C) 2026 Igalia S.L.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include "FloatSize.h"
++#include <wtf/MonotonicTime.h>
++#include <wtf/Vector.h>
++
++namespace WebCore {
++
++// Where a drag was at any time near its last events. Events get here at irregular times, and a drag that shows in
++// each display refresh the last one that arrived moves in uneven steps, however steady the finger is.
++class DragResampler {
++public:
++    WEBCORE_EXPORT void start(MonotonicTime);
++    WEBCORE_EXPORT void append(MonotonicTime, const FloatSize& delta);
++    WEBCORE_EXPORT void stop();
++
++    bool isActive() const { return !m_samples.isEmpty(); }
++    MonotonicTime lastTime() const { return m_samples.last().time; }
++    // What the drag has moved since its start.
++    FloatSize total() const { return m_samples.last().total; }
++    // What it had moved at a time, that doesn't go back.
++    WEBCORE_EXPORT FloatSize advanceTo(MonotonicTime);
++
++private:
++    struct Sample {
++        MonotonicTime time;
++        FloatSize total;
++    };
++    static constexpr size_t maximumSamples = 8;
++    Vector<Sample, maximumSamples> m_samples;
++    MonotonicTime m_currentTime;
++};
++
++} // namespace WebCore
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp
+index 337495440ed6..6634577c354a 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp
+@@ -146,6 +146,19 @@ void ScrollingTreeCoordinated::didHandleDisplayRefresh(MonotonicTime refreshTime
+     m_refreshCondition.notifyAll();
+ }
+ 
++std::optional<Seconds> ScrollingTreeCoordinated::dragLatency()
++{
++#if OS(ANDROID)
++    // In each refresh, Android tells where a finger was 5 ms before it. That gets to this thread after the refresh is
++    // handled, so it can be shown in the next one, by when it is this old.
++    static constexpr Seconds androidTouchLatency = 5_ms;
++    Locker locker { m_refreshLock };
++    return m_refreshInterval + androidTouchLatency;
++#else
++    return std::nullopt;
++#endif
++}
++
+ void ScrollingTreeCoordinated::waitForLayerPositionsOfDisplayRefresh()
+ {
+     static constexpr Seconds maximumWait = 3_ms;
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.h b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.h
+index 1403f54f5d9f..e606f8d4523b 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.h
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.h
+@@ -48,6 +48,10 @@ public:
+     // about the same time as the scrolling thread moves the layers for the same display refresh.
+     WEBCORE_EXPORT void waitForLayerPositionsOfDisplayRefresh();
+ 
++    // How long before a display refresh the finger was where a drag is shown in it, for that to be known by then.
++    // Nothing when the events don't come in step with the display, and drags are shown as they come.
++    std::optional<Seconds> dragLatency();
++
+ private:
+     explicit ScrollingTreeCoordinated(AsyncScrollingCoordinator&);
+ 
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
+index 6f25e9863783..b036cd6b663b 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
+@@ -31,7 +31,7 @@
+ #include "CoordinatedPlatformLayer.h"
+ #include "ScrollerCoordinated.h"
+ #include "ScrollingStateFrameScrollingNode.h"
+-#include "ScrollingTree.h"
++#include "ScrollingTreeCoordinated.h"
+ #include "ScrollingTreeOverflowScrollingNode.h"
+ 
+ namespace WebCore {
+@@ -76,14 +76,31 @@ bool ScrollingTreeScrollingNodeDelegateCoordinated::handleWheelEvent(const Platf
+ {
+     auto deferrer = ScrollingTreeWheelEventTestMonitorCompletionDeferrer { *scrollingTree(), scrollingNode()->scrollingNodeID(), WheelEventTestMonitor::DeferReason::HandlingWheelEvent };
+ 
++    finishDrag();
++    if (m_dragResampler.isActive() && wheelEvent.isEndOfNonMomentumScroll()) {
++        m_dragEnd = wheelEvent;
++        m_isFingerResting = false;
++        updateNeedsDisplayRefreshes();
++        return true;
++    }
++
+     updateUserScrollInProgressForEvent(wheelEvent);
+ 
+     bool isDrag = wheelEvent.hasPreciseScrollingDeltas() && wheelEvent.momentumPhase() == PlatformWheelEventPhase::None
+         && (wheelEvent.phase() == PlatformWheelEventPhase::Began || wheelEvent.phase() == PlatformWheelEventPhase::Changed);
+-    if (!isDrag || wheelEvent.phase() == PlatformWheelEventPhase::Began)
++    if (!isDrag || wheelEvent.phase() == PlatformWheelEventPhase::Began) {
++        bool wasDragging = m_dragResampler.isActive();
++        stopDrag();
+         m_scrollRemainder = { };
+-    if (!isDrag)
+-        return m_scrollController.handleWheelEvent(wheelEvent);
++        if (!isDrag) {
++            bool handled = m_scrollController.handleWheelEvent(wheelEvent);
++            if (wasDragging)
++                didEndDrag();
++            return handled;
++        }
++    }
++    if (dragLatency())
++        return handleResampledDragEvent(wheelEvent);
+ 
+     // The scroll position is rounded, so without adding what the previous events left over, the contents
+     // would lose the finger, and a drag slow enough wouldn't scroll at all.
+@@ -95,6 +112,188 @@ bool ScrollingTreeScrollingNodeDelegateCoordinated::handleWheelEvent(const Platf
+     return handled;
+ }
+ 
++std::optional<Seconds> ScrollingTreeScrollingNodeDelegateCoordinated::dragLatency() const
++{
++    RefPtr scrollingTree = dynamicDowncast<ScrollingTreeCoordinated>(this->scrollingTree());
++    return scrollingTree ? scrollingTree->dragLatency() : std::nullopt;
++}
++
++bool ScrollingTreeScrollingNodeDelegateCoordinated::handleResampledDragEvent(const PlatformWheelEvent& wheelEvent)
++{
++    // The movement of the first event began before it.
++    static constexpr Seconds firstMovementDuration = 16_ms;
++    if (!m_dragResampler.isActive()) {
++        m_dragResampler.start(wheelEvent.timestamp() - firstMovementDuration);
++        willStartWheelEventScroll();
++    }
++
++    m_dragEventDelta = FloatSize { };
++    bool handled = m_scrollController.handleWheelEvent(wheelEvent);
++    // What goes past the edge isn't to be undone when the finger comes back.
++    auto position = currentScrollPosition() + m_scrollRemainder + (m_dragResampler.total() - m_shownDrag);
++    auto destination = position + *std::exchange(m_dragEventDelta, std::nullopt);
++    m_dragResampler.append(wheelEvent.timestamp(), destination.constrainedBetween(minimumScrollPosition(), maximumScrollPosition()) - position);
++    m_isFingerResting = false;
++    updateNeedsDisplayRefreshes();
++    return handled;
++}
++
++void ScrollingTreeScrollingNodeDelegateCoordinated::immediateScrollBy(const FloatSize& delta, ScrollClamping clamping)
++{
++    if (m_dragEventDelta)
++        *m_dragEventDelta += delta;
++    else
++        ThreadedScrollingTreeScrollingNodeDelegate::immediateScrollBy(delta, clamping);
++}
++
++FloatPoint ScrollingTreeScrollingNodeDelegateCoordinated::scrollOffset() const
++{
++    auto offset = ThreadedScrollingTreeScrollingNodeDelegate::scrollOffset();
++    // An event of a drag goes on from the previous ones, also from those that weren't shown yet.
++    if (m_dragEventDelta)
++        offset += m_dragResampler.total() - m_shownDrag;
++    return offset;
++}
++
++MonotonicTime ScrollingTreeScrollingNodeDelegateCoordinated::kineticScrollStartTime() const
++{
++    // The finger is lifted a moment after its last movement, and a fling goes on from the movement.
++    return m_dragEnd ? m_dragResampler.lastTime() + dragLatency().value_or(0_s) : MonotonicTime::now();
++}
++
++bool ScrollingTreeScrollingNodeDelegateCoordinated::startAnimatedScrollToPosition(FloatPoint destinationPosition, ScrollAnimationCurve curve)
++{
++    bool endsDrag = prepareDragForScriptScroll();
++    bool started = ThreadedScrollingTreeScrollingNodeDelegate::startAnimatedScrollToPosition(destinationPosition, curve);
++    if (endsDrag)
++        didEndDrag();
++    return started;
++}
++
++void ScrollingTreeScrollingNodeDelegateCoordinated::stopAnimatedScroll(EnumSet<AnimatedScrollType> scrollTypesToStop)
++{
++    bool endsDrag = prepareDragForScriptScroll();
++    ThreadedScrollingTreeScrollingNodeDelegate::stopAnimatedScroll(scrollTypesToStop);
++    if (endsDrag)
++        didEndDrag();
++}
++
++void ScrollingTreeScrollingNodeDelegateCoordinated::serviceScrollAnimation(MonotonicTime currentTime)
++{
++    if (m_dragResampler.isActive())
++        serviceDrag(currentTime);
++    ThreadedScrollingTreeScrollingNodeDelegate::serviceScrollAnimation(currentTime);
++}
++
++void ScrollingTreeScrollingNodeDelegateCoordinated::serviceDrag(MonotonicTime refreshTime)
++{
++    auto shownTime = refreshTime - dragLatency().value_or(0_s);
++    if (m_dragEnd && shownTime >= m_dragResampler.lastTime()) {
++        finishDrag();
++        return;
++    }
++    scrollDragTo(m_dragResampler.advanceTo(shownTime));
++
++    // The refreshes aren't needed until the finger moves again.
++    static constexpr Seconds minimumRest = 100_ms;
++    if (!m_dragEnd && shownTime - m_dragResampler.lastTime() > minimumRest) {
++        m_isFingerResting = true;
++        updateNeedsDisplayRefreshes();
++    }
++}
++
++void ScrollingTreeScrollingNodeDelegateCoordinated::scrollDragTo(const FloatSize& total)
++{
++    if (total == m_shownDrag)
++        return;
++
++    auto delta = total - std::exchange(m_shownDrag, total) + m_scrollRemainder;
++    auto previousPosition = currentScrollPosition();
++    // As when an event scrolls while it is handled, which this may be part of.
++    RefPtr scrollingTree = this->scrollingTree();
++    bool wasApplyingDeltaScroll = scrollingTree->relativityForScrollUpdate().has_value();
++    scrollingTree->setIsApplyingDeltaScroll(true);
++    immediateScrollBy(delta);
++    scrollingTree->setIsApplyingDeltaScroll(wasApplyingDeltaScroll);
++    m_scrollRemainder = roundingRemainder(delta, currentScrollPosition() - previousPosition);
++}
++
++void ScrollingTreeScrollingNodeDelegateCoordinated::stopDrag()
++{
++    if (!m_dragResampler.isActive())
++        return;
++
++    scrollDragTo(m_dragResampler.total());
++    clearDrag();
++}
++
++void ScrollingTreeScrollingNodeDelegateCoordinated::finishDrag()
++{
++    if (!m_dragEnd)
++        return;
++
++    scrollDragTo(m_dragResampler.total());
++    updateUserScrollInProgressForEvent(*m_dragEnd);
++    m_scrollController.handleWheelEvent(*m_dragEnd);
++    clearDrag();
++    didEndDrag();
++}
++
++void ScrollingTreeScrollingNodeDelegateCoordinated::didEndDrag()
++{
++    // The animation of a fling, or that goes to a snap point, tells the end of the scroll itself.
++    updateSnapScrollState();
++    if (!m_isAnimating)
++        didStopWheelEventScroll();
++}
++
++bool ScrollingTreeScrollingNodeDelegateCoordinated::prepareDragForScriptScroll()
++{
++    if (!m_dragResampler.isActive())
++        return false;
++
++    // The movements that weren't shown yet came before the script, which didn't see them, so its scroll replaces them.
++    // They can't be shown now: in the main thread, their position would be told to the page after the script's.
++    // When the finger was already lifted, it replaces the fling too, even if it didn't start yet.
++    if (auto dragEnd = std::exchange(m_dragEnd, std::nullopt)) {
++        clearDrag();
++        updateUserScrollInProgressForEvent(*dragEnd);
++        return true;
++    }
++
++    m_dragResampler.start(m_dragResampler.lastTime());
++    m_shownDrag = { };
++    m_scrollRemainder = { };
++    return false;
++}
++
++void ScrollingTreeScrollingNodeDelegateCoordinated::clearDrag()
++{
++    m_dragEnd = std::nullopt;
++    m_dragResampler.stop();
++    m_shownDrag = { };
++    m_isFingerResting = false;
++    updateNeedsDisplayRefreshes();
++}
++
++void ScrollingTreeScrollingNodeDelegateCoordinated::startAnimationCallback(ScrollingEffectsController&)
++{
++    m_isAnimating = true;
++    updateNeedsDisplayRefreshes();
++}
++
++void ScrollingTreeScrollingNodeDelegateCoordinated::stopAnimationCallback(ScrollingEffectsController&)
++{
++    m_isAnimating = false;
++    updateNeedsDisplayRefreshes();
++}
++
++void ScrollingTreeScrollingNodeDelegateCoordinated::updateNeedsDisplayRefreshes()
++{
++    // Only an animation keeps the display refreshes coming.
++    scrollingTree()->setScrollAnimationInProgressForNode(scrollingNode()->scrollingNodeID(), m_isAnimating || (m_dragResampler.isActive() && !m_isFingerResting));
++}
++
+ void ScrollingTreeScrollingNodeDelegateCoordinated::didStopAnimatedScroll()
+ {
+     // The end of a scroll isn't told while it snaps, and this can be the end of the animation that went to the snap point.
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h
+index b4f3b8265c1c..e15eb790e9ef 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h
+@@ -29,6 +29,8 @@
+ #include "ScrollingTreeScrollingNodeDelegate.h"
+ 
+ #if ENABLE(ASYNC_SCROLLING) && USE(COORDINATED_GRAPHICS)
++#include "DragResampler.h"
++#include "PlatformWheelEvent.h"
+ #include "ThreadedScrollingTreeScrollingNodeDelegate.h"
+ 
+ namespace WebCore {
+@@ -52,12 +54,44 @@ private:
+     void updateFromStateNode(const ScrollingStateScrollingNode&) final;
+ #endif
+ 
++    bool startAnimatedScrollToPosition(FloatPoint, ScrollAnimationCurve) final;
++    void stopAnimatedScroll(EnumSet<AnimatedScrollType>) final;
++    void serviceScrollAnimation(MonotonicTime) final;
++
+     float contentsScale() const;
+     FloatPoint adjustedScrollPosition(const FloatPoint&) const final;
+ 
+     // ScrollingEffectsControllerClient.
+-    bool scrollAnimationEnabled() const final { return m_scrollAnimatorEnabled; }
++    bool scrollAnimationEnabled() const final { return m_scrollAnimatorEnabled && !m_dragEventDelta; }
+     void didStopAnimatedScroll() final;
++    MonotonicTime kineticScrollStartTime() const final;
++    void startAnimationCallback(ScrollingEffectsController&) final;
++    void stopAnimationCallback(ScrollingEffectsController&) final;
++    void immediateScrollBy(const FloatSize&, ScrollClamping = ScrollClamping::Clamped) final;
++    FloatPoint scrollOffset() const final;
++
++    // Where drags are shown with some latency, they move in the display refreshes, not in their events.
++    std::optional<Seconds> dragLatency() const;
++    bool handleResampledDragEvent(const PlatformWheelEvent&);
++    void serviceDrag(MonotonicTime refreshTime);
++    void scrollDragTo(const FloatSize&);
++    void stopDrag();
++    void finishDrag();
++    void didEndDrag();
++    // Whether it ends the drag.
++    bool prepareDragForScriptScroll();
++    void clearDrag();
++    void updateNeedsDisplayRefreshes();
++
++    DragResampler m_dragResampler;
++    // The part of the drag that was shown.
++    FloatSize m_shownDrag;
++    // While an event of a drag is handled, how much it scrolls.
++    std::optional<FloatSize> m_dragEventDelta;
++    // The end of a drag whose last movement is still to be shown.
++    std::optional<PlatformWheelEvent> m_dragEnd;
++    bool m_isFingerResting { false };
++    bool m_isAnimating { false };
+ 
+     // The part of a drag that didn't make a whole device pixel yet.
+     FloatSize m_scrollRemainder;
+diff --git a/Source/WebCore/platform/CoordinatedGraphics.cmake b/Source/WebCore/platform/CoordinatedGraphics.cmake
+index d9f1d8ab769b..a17b515b3c19 100644
+--- a/Source/WebCore/platform/CoordinatedGraphics.cmake
++++ b/Source/WebCore/platform/CoordinatedGraphics.cmake
+@@ -4,6 +4,7 @@ list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
+ )
+ 
+ list(APPEND WebCore_SOURCES
++    page/scrolling/coordinated/DragResampler.cpp
+     page/scrolling/coordinated/ScrollerCoordinated.cpp
+     page/scrolling/coordinated/ScrollerPairCoordinated.cpp
+     page/scrolling/coordinated/ScrollingStateNodeCoordinated.cpp
+@@ -63,6 +64,7 @@ if (USE_TEXTURE_MAPPER)
+ endif ()
+ 
+ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
++    page/scrolling/coordinated/DragResampler.h
+     page/scrolling/coordinated/ScrollingTreeCoordinated.h
+ 
+     platform/graphics/coordinated/AcceleratedAnimation.h
+diff --git a/Source/WebCore/platform/ScrollAnimationKinetic.cpp b/Source/WebCore/platform/ScrollAnimationKinetic.cpp
+index 5c6673b80e34..cf73b86fae39 100644
+--- a/Source/WebCore/platform/ScrollAnimationKinetic.cpp
++++ b/Source/WebCore/platform/ScrollAnimationKinetic.cpp
+@@ -167,7 +167,7 @@ FloatSize ScrollAnimationKinetic::computeVelocity()
+     return FloatSize(accumDelta.x() * -1 / (last - first).value(), accumDelta.y() * -1 / (last - first).value());
+ }
+ 
+-bool ScrollAnimationKinetic::startAnimatedScrollWithInitialVelocity(const FloatPoint& initialOffset, const FloatSize& velocity, const FloatSize& previousVelocity, bool mayHScroll, bool mayVScroll)
++bool ScrollAnimationKinetic::startAnimatedScrollWithInitialVelocity(const FloatPoint& initialOffset, const FloatSize& velocity, const FloatSize& previousVelocity, bool mayHScroll, bool mayVScroll, MonotonicTime startTime)
+ {
+     m_initialOffset = initialOffset;
+     m_initialVelocity = velocity;
+@@ -209,7 +209,7 @@ bool ScrollAnimationKinetic::startAnimatedScrollWithInitialVelocity(const FloatP
+         m_verticalData = std::nullopt;
+ 
+     m_currentOffset = initialOffset;
+-    didStart(MonotonicTime::now());
++    didStart(startTime);
+     return true;
+ }
+ 
+diff --git a/Source/WebCore/platform/ScrollAnimationKinetic.h b/Source/WebCore/platform/ScrollAnimationKinetic.h
+index f87b1d6a1df8..770bbf0a019c 100644
+--- a/Source/WebCore/platform/ScrollAnimationKinetic.h
++++ b/Source/WebCore/platform/ScrollAnimationKinetic.h
+@@ -66,7 +66,7 @@ public:
+     NODELETE ScrollAnimationKinetic(ScrollAnimationClient&);
+     NODELETE virtual ~ScrollAnimationKinetic();
+ 
+-    virtual bool startAnimatedScrollWithInitialVelocity(const FloatPoint& initialOffset, const FloatSize& velocity, const FloatSize& previousVelocity, bool mayHScroll, bool mayVScroll);
++    virtual bool startAnimatedScrollWithInitialVelocity(const FloatPoint& initialOffset, const FloatSize& velocity, const FloatSize& previousVelocity, bool mayHScroll, bool mayVScroll, MonotonicTime startTime);
+     bool retargetActiveAnimation(const FloatPoint& newOffset) final;
+ 
+     void appendToScrollHistory(const PlatformWheelEvent&);
+diff --git a/Source/WebCore/platform/ScrollingEffectsController.cpp b/Source/WebCore/platform/ScrollingEffectsController.cpp
+index 32569cacf591..691eb3770253 100644
+--- a/Source/WebCore/platform/ScrollingEffectsController.cpp
++++ b/Source/WebCore/platform/ScrollingEffectsController.cpp
+@@ -399,12 +399,12 @@ bool ScrollingEffectsController::processWheelEventForKineticScrolling(const Plat
+     }
+ 
+     if (event.isEndOfNonMomentumScroll()) {
+-        kineticAnimation->startAnimatedScrollWithInitialVelocity(m_client.scrollOffset(), kineticAnimation->computeVelocity(), previousVelocity, m_client.allowsHorizontalScrolling(), m_client.allowsVerticalScrolling());
++        kineticAnimation->startAnimatedScrollWithInitialVelocity(m_client.scrollOffset(), kineticAnimation->computeVelocity(), previousVelocity, m_client.allowsHorizontalScrolling(), m_client.allowsVerticalScrolling(), m_client.kineticScrollStartTime());
+         return true;
+     }
+     if (event.isTransitioningToMomentumScroll()) {
+         kineticAnimation->clearScrollHistory();
+-        kineticAnimation->startAnimatedScrollWithInitialVelocity(m_client.scrollOffset(), event.swipeVelocity(), previousVelocity, m_client.allowsHorizontalScrolling(), m_client.allowsVerticalScrolling());
++        kineticAnimation->startAnimatedScrollWithInitialVelocity(m_client.scrollOffset(), event.swipeVelocity(), previousVelocity, m_client.allowsHorizontalScrolling(), m_client.allowsVerticalScrolling(), m_client.kineticScrollStartTime());
+         return true;
+     }
+ 
+diff --git a/Source/WebCore/platform/ScrollingEffectsController.h b/Source/WebCore/platform/ScrollingEffectsController.h
+index 3fea5c86fb9d..a2faba14569b 100644
+--- a/Source/WebCore/platform/ScrollingEffectsController.h
++++ b/Source/WebCore/platform/ScrollingEffectsController.h
+@@ -126,6 +126,9 @@ public:
+ 
+     virtual FloatPoint scrollOffset() const = 0;
+ 
++    // When the finger was where a kinetic scroll goes on from, in the time of the display refreshes.
++    virtual MonotonicTime kineticScrollStartTime() const { return MonotonicTime::now(); }
++
+     virtual void willStartAnimatedScroll() { }
+     virtual void didStopAnimatedScroll() { }
+ 
+diff --git a/Source/WebCore/platform/android/ScrollAnimationKineticAndroid.cpp b/Source/WebCore/platform/android/ScrollAnimationKineticAndroid.cpp
+index fcac590360bf..815907f3b0a3 100644
+--- a/Source/WebCore/platform/android/ScrollAnimationKineticAndroid.cpp
++++ b/Source/WebCore/platform/android/ScrollAnimationKineticAndroid.cpp
+@@ -106,7 +106,7 @@ FloatSize ScrollAnimationKineticAndroid::accumulateVelocityFromPreviousGesture(c
+     return std::exchange(m_addsToNextFling, false) ? previousVelocity : FloatSize { };
+ }
+ 
+-bool ScrollAnimationKineticAndroid::startAnimatedScrollWithInitialVelocity(const FloatPoint& initialOffset, const FloatSize& velocity, const FloatSize& previousVelocity, bool mayHScroll, bool mayVScroll)
++bool ScrollAnimationKineticAndroid::startAnimatedScrollWithInitialVelocity(const FloatPoint& initialOffset, const FloatSize& velocity, const FloatSize& previousVelocity, bool mayHScroll, bool mayVScroll, MonotonicTime startTime)
+ {
+     stop();
+ 
+@@ -123,7 +123,7 @@ bool ScrollAnimationKineticAndroid::startAnimatedScrollWithInitialVelocity(const
+         return false;
+ 
+     m_currentOffset = initialOffset;
+-    didStart(MonotonicTime::now());
++    didStart(startTime);
+     return true;
+ }
+ 
+diff --git a/Source/WebCore/platform/android/ScrollAnimationKineticAndroid.h b/Source/WebCore/platform/android/ScrollAnimationKineticAndroid.h
+index de0317eb0eec..cdb902f0e739 100644
+--- a/Source/WebCore/platform/android/ScrollAnimationKineticAndroid.h
++++ b/Source/WebCore/platform/android/ScrollAnimationKineticAndroid.h
+@@ -38,7 +38,7 @@ public:
+     WEBCORE_EXPORT virtual ~ScrollAnimationKineticAndroid();
+ 
+ private:
+-    bool startAnimatedScrollWithInitialVelocity(const FloatPoint& initialOffset, const FloatSize& velocity, const FloatSize& previousVelocity, bool mayHScroll, bool mayVScroll) final;
++    bool startAnimatedScrollWithInitialVelocity(const FloatPoint& initialOffset, const FloatSize& velocity, const FloatSize& previousVelocity, bool mayHScroll, bool mayVScroll, MonotonicTime startTime) final;
+     FloatSize computeVelocity() final;
+     bool goesOnDuringGesture(const PlatformWheelEvent&) final;
+     FloatSize accumulateVelocityFromPreviousGesture(const MonotonicTime, const FloatPoint&, const FloatSize&) final;
+diff --git a/Tools/TestWebKitAPI/PlatformGTK.cmake b/Tools/TestWebKitAPI/PlatformGTK.cmake
+index 75101b6d87a8..fb0767c0649b 100644
+--- a/Tools/TestWebKitAPI/PlatformGTK.cmake
++++ b/Tools/TestWebKitAPI/PlatformGTK.cmake
+@@ -51,6 +51,7 @@ list(APPEND TestWebCore_SOURCES
+     Tests/WebCore/glib/CoordinatedPlatformLayerScrollingPosition.cpp
+     Tests/WebCore/glib/CoordinatedTileBuffer.cpp
+     Tests/WebCore/glib/Damage.cpp
++    Tests/WebCore/glib/DragResampler.cpp
+     Tests/WebCore/glib/GraphicsContextGLCoordinated.cpp
+     Tests/WebCore/glib/RunLoopObserver.cpp
+     Tests/WebCore/glib/SkiaBackingStore.cpp
+diff --git a/Tools/TestWebKitAPI/PlatformWPE.cmake b/Tools/TestWebKitAPI/PlatformWPE.cmake
+index 1c87e42e30e4..2347499ee300 100644
+--- a/Tools/TestWebKitAPI/PlatformWPE.cmake
++++ b/Tools/TestWebKitAPI/PlatformWPE.cmake
+@@ -47,6 +47,7 @@ list(APPEND TestWebCore_SOURCES
+     Tests/WebCore/glib/CoordinatedPlatformLayerScrollingPosition.cpp
+     Tests/WebCore/glib/CoordinatedTileBuffer.cpp
+     Tests/WebCore/glib/Damage.cpp
++    Tests/WebCore/glib/DragResampler.cpp
+     Tests/WebCore/glib/FlingAndroid.cpp
+     Tests/WebCore/glib/GraphicsContextGLCoordinated.cpp
+     Tests/WebCore/glib/RunLoopObserver.cpp
+diff --git a/Tools/TestWebKitAPI/Tests/WebCore/glib/DragResampler.cpp b/Tools/TestWebKitAPI/Tests/WebCore/glib/DragResampler.cpp
+new file mode 100644
+index 000000000000..e15387c1caa6
+--- /dev/null
++++ b/Tools/TestWebKitAPI/Tests/WebCore/glib/DragResampler.cpp
+@@ -0,0 +1,121 @@
++/*
++ * Copyright (C) 2026 Igalia S.L.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++
++#if ENABLE(ASYNC_SCROLLING) && USE(COORDINATED_GRAPHICS)
++
++#include <WebCore/DragResampler.h>
++
++namespace TestWebKitAPI {
++
++using namespace WebCore;
++
++static MonotonicTime at(Seconds time)
++{
++    return MonotonicTime::fromRawSeconds(100) + time;
++}
++
++TEST(DragResampler, InterpolatesBetweenEvents)
++{
++    DragResampler resampler;
++    EXPECT_FALSE(resampler.isActive());
++    resampler.start(at(0_ms));
++    resampler.append(at(10_ms), { 0, 20 });
++    resampler.append(at(20_ms), { 10, 40 });
++    EXPECT_TRUE(resampler.isActive());
++    EXPECT_EQ(resampler.total(), FloatSize(10, 60));
++    EXPECT_EQ(resampler.lastTime(), at(20_ms));
++
++    EXPECT_EQ(resampler.advanceTo(at(-5_ms)), FloatSize());
++    EXPECT_NEAR(resampler.advanceTo(at(5_ms)).height(), 10, 0.01);
++    EXPECT_NEAR(resampler.advanceTo(at(10_ms)).height(), 20, 0.01);
++    EXPECT_NEAR(resampler.advanceTo(at(15_ms)).width(), 5, 0.01);
++    EXPECT_NEAR(resampler.advanceTo(at(15_ms)).height(), 40, 0.01);
++    EXPECT_NEAR(resampler.advanceTo(at(20_ms)).height(), 60, 0.01);
++
++    resampler.stop();
++    EXPECT_FALSE(resampler.isActive());
++}
++
++TEST(DragResampler, RestsWhereTheFingerStopped)
++{
++    DragResampler resampler;
++    resampler.start(at(0_ms));
++    resampler.append(at(10_ms), { 0, 20 });
++    EXPECT_EQ(resampler.advanceTo(at(14_ms)), FloatSize(0, 20));
++    EXPECT_EQ(resampler.advanceTo(at(100_ms)), FloatSize(0, 20));
++}
++
++TEST(DragResampler, EventsOfTheSameTime)
++{
++    DragResampler resampler;
++    resampler.start(at(0_ms));
++    resampler.append(at(10_ms), { 0, 5 });
++    resampler.append(at(10_ms), { 0, 5 });
++    // An event can't be older than the one before it.
++    resampler.append(at(8_ms), { 0, 5 });
++    EXPECT_EQ(resampler.lastTime(), at(10_ms));
++    EXPECT_NEAR(resampler.advanceTo(at(5_ms)).height(), 2.5, 0.01);
++    EXPECT_EQ(resampler.advanceTo(at(10_ms)), FloatSize(0, 15));
++}
++
++TEST(DragResampler, DoesNotGoBack)
++{
++    DragResampler resampler;
++    resampler.start(at(0_ms));
++    resampler.append(at(50_ms), { 0, 50 });
++    resampler.append(at(100_ms), { 0, 50 });
++    EXPECT_NEAR(resampler.advanceTo(at(78_ms)).height(), 78, 0.01);
++    EXPECT_NEAR(resampler.advanceTo(at(62_ms)).height(), 78, 0.01);
++    EXPECT_NEAR(resampler.advanceTo(at(95_ms)).height(), 95, 0.01);
++
++    // Another drag is on its own.
++    resampler.start(at(20_ms));
++    resampler.append(at(40_ms), { 0, 20 });
++    EXPECT_NEAR(resampler.advanceTo(at(30_ms)).height(), 10, 0.01);
++}
++
++TEST(DragResampler, SteadyFingerMovesInEvenSteps)
++{
++    // 240 pixels per second, with an event for each refresh that arrives at any time before the next one.
++    DragResampler resampler;
++    resampler.start(at(-16_ms));
++    static constexpr Seconds interval = 16.667_ms;
++    static constexpr double velocity = 240;
++    float previous = 0;
++    for (unsigned i = 1; i < 100; ++i) {
++        auto refresh = interval * i;
++        auto total = resampler.isActive() ? resampler.advanceTo(at(refresh - interval - 5_ms)).height() : 0;
++        if (i > 5)
++            EXPECT_NEAR(total - previous, velocity * interval.value(), 0.01);
++        previous = total;
++        resampler.append(at(refresh - 5_ms), { 0, static_cast<float>(velocity * interval.value()) });
++    }
++}
++
++} // namespace TestWebKitAPI
++
++#endif // ENABLE(ASYNC_SCROLLING) && USE(COORDINATED_GRAPHICS)
+diff --git a/Tools/TestWebKitAPI/Tests/WebCore/glib/ScrollAnimationKineticAndroid.cpp b/Tools/TestWebKitAPI/Tests/WebCore/glib/ScrollAnimationKineticAndroid.cpp
+index a15310dfae76..43daae747380 100644
+--- a/Tools/TestWebKitAPI/Tests/WebCore/glib/ScrollAnimationKineticAndroid.cpp
++++ b/Tools/TestWebKitAPI/Tests/WebCore/glib/ScrollAnimationKineticAndroid.cpp
+@@ -55,7 +55,7 @@ public:
+ 
+     void start(float velocity, const FloatSize& previousVelocity)
+     {
+-        animation().startAnimatedScrollWithInitialVelocity({ }, { 0, velocity }, previousVelocity, true, true);
++        animation().startAnimatedScrollWithInitialVelocity({ }, { 0, velocity }, previousVelocity, true, true, MonotonicTime::now());
+     }
+ 
+     ScrollAnimationKinetic& animation() { return m_animation; }
+@@ -152,9 +152,9 @@ TEST(ScrollAnimationKineticAndroid, DoesNotAddToSlowOrOppositeFlings)
+ TEST(ScrollAnimationKineticAndroid, DoesNotAddInAnAxisThatDoesNotScrollAnyMore)
+ {
+     Fling fling { 3000 };
+-    fling.animation().startAnimatedScrollWithInitialVelocity({ }, { 100, 2000 }, { 1500, 3000 }, false, true);
++    fling.animation().startAnimatedScrollWithInitialVelocity({ }, { 100, 2000 }, { 1500, 3000 }, false, true, MonotonicTime::now());
+     EXPECT_EQ(fling.animation().initialVelocity(), FloatSize(0, 5000));
+-    fling.animation().startAnimatedScrollWithInitialVelocity({ }, { 2000, 100 }, { 1500, 3000 }, true, false);
++    fling.animation().startAnimatedScrollWithInitialVelocity({ }, { 2000, 100 }, { 1500, 3000 }, true, false, MonotonicTime::now());
+     EXPECT_EQ(fling.animation().initialVelocity(), FloatSize(3500, 0));
+ }
+ 
+-- 
+2.53.0
+

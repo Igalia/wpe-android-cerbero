@@ -103,6 +103,23 @@ class Recipe(recipe.Recipe):
         'wpewebkit/0011-WPE-Follow-changes-of-the-refresh-rate-of-a-screen.patch',
         'wpewebkit/0012-WPE-Support-date-and-time-input-types.patch',
         'wpewebkit/0013-GTK-WPE-Clicks-and-context-menus-are-lost-while-a-to.patch',
+        'wpewebkit/0014-CoordinatedGraphics-Round-the-viewport-size-up-when-.patch',
+        'wpewebkit/0015-GTK-WPE-End-kinetic-scrolling-by-its-speed-not-by-th.patch',
+        'wpewebkit/0016-WPE-Android-Give-events-the-time-at-which-they-happe.patch',
+        'wpewebkit/0017-CoordinatedGraphics-Scroll-in-device-pixels.patch',
+        'wpewebkit/0018-CoordinatedGraphics-Don-t-lose-the-finger-in-a-drag.patch',
+        'wpewebkit/0019-Forget-the-scrolls-of-the-scrolling-nodes-that-are-r.patch',
+        'wpewebkit/0020-CoordinatedGraphics-Let-the-scrolling-thread-move-th.patch',
+        'wpewebkit/0021-Show-scroll-animations-at-the-time-of-the-display-re.patch',
+        'wpewebkit/0022-CoordinatedGraphics-Compose-each-refresh-with-the-sc.patch',
+        'wpewebkit/0023-WPE-Android-Make-flings-move-as-those-of-Android.patch',
+        'wpewebkit/0024-WPE-Android-Let-quick-flicks-add-up.patch',
+        'wpewebkit/0025-WPE-End-a-touch-pan-that-is-lifted-right-after-it-be.patch',
+        'wpewebkit/0026-WPE-End-the-scroll-when-a-touch-is-cancelled.patch',
+        'wpewebkit/0027-GTK-WPE-Stop-a-smooth-scroll-when-a-gesture-begins.patch',
+        'wpewebkit/0028-CoordinatedGraphics-Tell-the-end-of-a-scroll-that-go.patch',
+        'wpewebkit/0029-AsyncScrolling-A-script-s-scroll-can-be-undone-by-an.patch',
+        'wpewebkit/0030-WPE-Android-Show-drags-where-the-finger-was-in-each-.patch',
     ]
 
     files_libs = [

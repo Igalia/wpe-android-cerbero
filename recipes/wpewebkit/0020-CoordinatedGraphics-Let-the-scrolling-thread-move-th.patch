@@ -1,0 +1,164 @@
+From a0f501e79ba4b0cc78b40b1fe13286c7f9a501d9 Mon Sep 17 00:00:00 2001
+From: "Alejandro G. Castro" <alex@igalia.com>
+Date: Mon, 28 Dec 2026 11:08:19 +0100
+Subject: [PATCH] [CoordinatedGraphics] Let the scrolling thread move the page
+ during a scroll https://bugs.webkit.org/show_bug.cgi?id=TODO
+
+Reviewed by NOBODY (OOPS!).
+
+In each display refresh, the scrolling thread first lets the main thread show the new
+scroll position with its rendering update, and only moves the layers itself when the
+main thread is late. With coordinated graphics that makes scrolls uneven:
+
+- The positions of a rendering update are shown when it is composited, after its tiles
+  are painted, which can take several refreshes.
+- When the main thread is busy, but has no rendering update scheduled, nothing moves the
+  layers. The position of a fling is computed in every refresh and not shown, so it stops
+  for as long as the main thread is busy and then jumps.
+
+During a drag or a scroll animation, move the layers in every display refresh and don't
+synchronize with the rendering update, as is done already when the main thread is late.
+
+What scripts move in scroll events is composited with a later position than the one they
+saw, instead of delaying the page until it is ready. This is already so when the main
+thread is late, and it is how Chrome scrolls.
+
+* Source/WebCore/page/scrolling/ScrollingTree.cpp:
+(WebCore::ScrollingTree::hasNodeWithActiveUserScroll):
+* Source/WebCore/page/scrolling/ScrollingTree.h:
+* Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp:
+(WebCore::ThreadedScrollingTree::willStartRenderingUpdate):
+(WebCore::ThreadedScrollingTree::displayDidRefreshOnScrollingThread):
+* Source/WebCore/page/scrolling/ThreadedScrollingTree.h:
+(WebCore::ThreadedScrollingTree::scrollingThreadMovesLayers):
+* Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp:
+(WebCore::ScrollingTreeCoordinated::scrollingThreadMovesLayers):
+* Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.h:
+---
+ Source/WebCore/page/scrolling/ScrollingTree.cpp     |  6 ++++++
+ Source/WebCore/page/scrolling/ScrollingTree.h       |  1 +
+ .../page/scrolling/ThreadedScrollingTree.cpp        | 13 +++++++++++++
+ .../WebCore/page/scrolling/ThreadedScrollingTree.h  |  6 +++++-
+ .../coordinated/ScrollingTreeCoordinated.cpp        |  7 +++++++
+ .../coordinated/ScrollingTreeCoordinated.h          |  1 +
+ 6 files changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/Source/WebCore/page/scrolling/ScrollingTree.cpp b/Source/WebCore/page/scrolling/ScrollingTree.cpp
+index 00e0a8a5f08d..f0233df7a72e 100644
+--- a/Source/WebCore/page/scrolling/ScrollingTree.cpp
++++ b/Source/WebCore/page/scrolling/ScrollingTree.cpp
+@@ -1168,6 +1168,12 @@ bool ScrollingTree::hasNodeWithActiveScrollAnimations()
+     return !m_treeState.nodesWithActiveScrollAnimations.isEmpty();
+ }
+ 
++bool ScrollingTree::hasNodeWithActiveUserScroll()
++{
++    Locker locker { m_treeStateLock };
++    return !m_treeState.nodesWithActiveUserScrolls.isEmpty();
++}
++
+ HashSet<ScrollingNodeID> ScrollingTree::nodesWithActiveScrollAnimations()
+ {
+     Locker locker { m_treeStateLock };
+diff --git a/Source/WebCore/page/scrolling/ScrollingTree.h b/Source/WebCore/page/scrolling/ScrollingTree.h
+index 0e02243a74a8..5f93bf53de94 100644
+--- a/Source/WebCore/page/scrolling/ScrollingTree.h
++++ b/Source/WebCore/page/scrolling/ScrollingTree.h
+@@ -129,6 +129,7 @@ public:
+     void setScrollAnimationInProgressForNode(std::optional<ScrollingNodeID>, bool);
+ 
+     NODELETE WEBCORE_EXPORT bool hasNodeWithActiveScrollAnimations();
++    NODELETE bool hasNodeWithActiveUserScroll();
+ 
+     virtual void invalidate() { }
+     WEBCORE_EXPORT bool commitTreeState(std::unique_ptr<ScrollingStateTree>&&, std::optional<LayerHostingContextIdentifier> = std::nullopt);
+diff --git a/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp b/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp
+index 845fed3a8ce4..716dc4587a7f 100644
+--- a/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp
++++ b/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp
+@@ -444,6 +444,14 @@ void ThreadedScrollingTree::willStartRenderingUpdate()
+     if (!hasRecentActivity())
+         return;
+ 
++    {
++        Locker locker { m_treeLock };
++        if (scrollingThreadMovesLayers()) {
++            m_state = SynchronizationState::Desynchronized;
++            return;
++        }
++    }
++
+     tracePoint(ScrollingThreadRenderUpdateSyncStart);
+ 
+     // Wait for the scrolling thread to acquire m_treeLock. This ensures that any pending wheel events are processed.
+@@ -557,8 +565,13 @@ void ThreadedScrollingTree::displayDidRefreshOnScrollingThread()
+     
+     auto now = MonotonicTime::now();
+     m_lastDisplayDidRefreshTime = now;
++    // The last movement of an animation that ends in this refresh has to be shown too.
++    bool movesLayers = scrollingThreadMovesLayers();
+     serviceScrollAnimations(now);
+ 
++    if (movesLayers || scrollingThreadMovesLayers())
++        m_state = SynchronizationState::Desynchronized;
++
+     if (m_state != SynchronizationState::Idle && canUpdateLayersOnScrollingThread())
+         applyLayerPositionsInternal();
+ 
+diff --git a/Source/WebCore/page/scrolling/ThreadedScrollingTree.h b/Source/WebCore/page/scrolling/ThreadedScrollingTree.h
+index d42424676eec..954d898152d4 100644
+--- a/Source/WebCore/page/scrolling/ThreadedScrollingTree.h
++++ b/Source/WebCore/page/scrolling/ThreadedScrollingTree.h
+@@ -106,6 +106,8 @@ protected:
+ 
+     void renderingUpdateComplete();
+ 
++    NODELETE bool canUpdateLayersOnScrollingThread() const WTF_REQUIRES_LOCK(m_treeLock);
++
+     void reportExposedUnfilledArea(MonotonicTime, unsigned unfilledArea) override;
+     void reportSynchronousScrollingReasonsChanged(MonotonicTime, OptionSet<SynchronousScrollingReason>) override;
+ 
+@@ -122,7 +124,9 @@ private:
+     void displayDidRefreshOnScrollingThread();
+     void waitForRenderingUpdateCompletionOrTimeout() WTF_REQUIRES_LOCK(m_treeLock);
+ 
+-    NODELETE bool canUpdateLayersOnScrollingThread() const WTF_REQUIRES_LOCK(m_treeLock);
++    // Whether the scrolling thread moves the layers in every display refresh, instead of leaving the refreshes in
++    // which the main thread is on time to its rendering update.
++    virtual bool scrollingThreadMovesLayers() WTF_REQUIRES_LOCK(m_treeLock) { return false; }
+ 
+     void scheduleDelayedRenderingUpdateDetectionTimer(Seconds) WTF_REQUIRES_LOCK(m_treeLock);
+     void delayedRenderingUpdateDetectionTimerFired();
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp
+index c133b752697d..0bdf1f5e8f5a 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp
+@@ -124,6 +124,13 @@ void ScrollingTreeCoordinated::didCompletePlatformRenderingUpdate()
+     renderingUpdateComplete();
+ }
+ 
++bool ScrollingTreeCoordinated::scrollingThreadMovesLayers()
++{
++    // The positions of a rendering update are shown once its tiles are painted, which can take several refreshes, and
++    // nothing moves the layers when the main thread is busy but has no rendering update scheduled.
++    return canUpdateLayersOnScrollingThread() && (hasNodeWithActiveScrollAnimations() || hasNodeWithActiveUserScroll());
++}
++
+ using LayerAndPoint = std::pair<Ref<CoordinatedPlatformLayer>, FloatPoint>;
+ 
+ static void collectDescendantLayersAtPoint(Vector<LayerAndPoint, 16>& layersAtPoint, const Ref<CoordinatedPlatformLayer>& parent, const FloatPoint& point, NOESCAPE const std::function<bool(const Ref<CoordinatedPlatformLayer>&, const FloatPoint&)>& transformedPointFunction)
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.h b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.h
+index 21c9a91acd37..acb291faa425 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.h
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.h
+@@ -52,6 +52,7 @@ private:
+ 
+     void applyLayerPositionsInternal() final;
+     void didCompleteRenderingUpdate() final;
++    bool scrollingThreadMovesLayers() final WTF_REQUIRES_LOCK(m_treeLock);
+ 
+ #if HAVE(DISPLAY_LINK)
+     // ScrollingTree
+-- 
+2.53.0
+

@@ -1,0 +1,49 @@
+From 3d4b180037188effaad26ce8d328be76814044c4 Mon Sep 17 00:00:00 2001
+From: "Alejandro G. Castro" <alex@igalia.com>
+Date: Mon, 28 Dec 2026 01:24:35 +0100
+Subject: [PATCH] [WPE][Android] Give events the time at which they happened
+ https://bugs.webkit.org/show_bug.cgi?id=TODO
+
+Reviewed by NOBODY (OOPS!).
+
+The time of events was relative to the one at which the first event was handled. When
+that one was late, for example because the application was still starting, all the events
+after it were dated as late. In Android, events have the time of the same clock as
+MonotonicTime, so use it.
+
+* Source/WebKit/Shared/WebEventConversion.cpp:
+(WebKit::monotonicTimeForEventTimeInMilliseconds):
+---
+ Source/WebKit/Shared/WebEventConversion.cpp | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/Source/WebKit/Shared/WebEventConversion.cpp b/Source/WebKit/Shared/WebEventConversion.cpp
+index 6eb5e74ad277..f461cd722114 100644
+--- a/Source/WebKit/Shared/WebEventConversion.cpp
++++ b/Source/WebKit/Shared/WebEventConversion.cpp
+@@ -583,6 +583,14 @@ WebCore::PlatformGestureEvent platform(const WebGestureEvent& webEvent)
+ #if PLATFORM(GTK) || PLATFORM(WPE) || USE(LIBWPE)
+ MonotonicTime monotonicTimeForEventTimeInMilliseconds(uint64_t timestamp)
+ {
++#if OS(ANDROID)
++    // Android's events have the time of CLOCK_MONOTONIC, as MonotonicTime, that WPE keeps in 32 bits.
++    if (!timestamp)
++        return MonotonicTime::now();
++    auto now = MonotonicTime::now().secondsSinceEpoch().millisecondsAs<int64_t>();
++    auto age = static_cast<int32_t>(static_cast<uint32_t>(now) - static_cast<uint32_t>(timestamp));
++    return MonotonicTime::fromRawSeconds(Seconds::fromMilliseconds(now - age).value());
++#else
+     // This function corrects a fixed offset between GTK and WPE timestamps and
+     // MonotonicTime, but it also introduces an error. It will break if the
+     // aforementioned offset is not constant, which could happen if timestamps
+@@ -599,6 +607,7 @@ MonotonicTime monotonicTimeForEventTimeInMilliseconds(uint64_t timestamp)
+         firstEventMonotonicTime = MonotonicTime::now();
+     }
+     return firstEventMonotonicTime + Seconds::fromMilliseconds(timestamp - firstEventTimestamp);
++#endif
+ }
+ #endif
+ 
+-- 
+2.53.0
+

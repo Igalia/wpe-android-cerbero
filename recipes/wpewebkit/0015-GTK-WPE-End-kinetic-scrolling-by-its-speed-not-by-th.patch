@@ -1,0 +1,53 @@
+From 2800840a9956c062ce8455b80b3a07f5d0b07b0e Mon Sep 17 00:00:00 2001
+From: "Alejandro G. Castro" <alex@igalia.com>
+Date: Sun, 27 Dec 2026 23:42:21 +0100
+Subject: [PATCH] [GTK][WPE] End kinetic scrolling by its speed, not by the
+ distance of a frame https://bugs.webkit.org/show_bug.cgi?id=TODO
+
+Reviewed by NOBODY (OOPS!).
+
+The animation ended when it moved less than a pixel since the last time it was
+serviced. That is 60 pixels per second at 60 Hz, but 120 at 120 Hz, so the same
+fling ended sooner, and more abruptly, in a faster display. End it below 60 pixels
+per second, and as soon as it reaches the edge.
+
+* Source/WebCore/platform/ScrollAnimationKinetic.cpp:
+(WebCore::ScrollAnimationKinetic::PerAxisData::animateScroll):
+---
+ Source/WebCore/platform/ScrollAnimationKinetic.cpp | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/Source/WebCore/platform/ScrollAnimationKinetic.cpp b/Source/WebCore/platform/ScrollAnimationKinetic.cpp
+index dd2f05888526..56b1ab4c6719 100644
+--- a/Source/WebCore/platform/ScrollAnimationKinetic.cpp
++++ b/Source/WebCore/platform/ScrollAnimationKinetic.cpp
+@@ -70,6 +70,8 @@ static constexpr double velocityAccumulationFloor = 0.33;
+ static constexpr double velocityAccumulationCeil = 1.0;
+ static constexpr double velocityAccumulationMax = 6.0;
+ static constexpr Seconds scrollCaptureThreshold { 150_ms };
++// In pixels per second. The distance since the previous frame would tell a different end for each refresh rate.
++static constexpr double minimumVelocity = 60;
+ 
+ namespace WebCore {
+ 
+@@ -87,7 +89,6 @@ ScrollAnimationKinetic::PerAxisData::PerAxisData(double lower, double upper, dou
+ 
+ bool ScrollAnimationKinetic::PerAxisData::animateScroll(Seconds elapsedTime)
+ {
+-    auto lastOffset = m_offset;
+     auto lastTime = m_elapsedTime;
+     m_elapsedTime = elapsedTime;
+ 
+@@ -103,7 +104,8 @@ bool ScrollAnimationKinetic::PerAxisData::animateScroll(Seconds elapsedTime)
+         m_offset = m_upper;
+     }
+ 
+-    if (std::abs(m_velocity) < 1 || (lastTime > 0_s && std::abs(m_offset - lastOffset) < 1)) {
++    bool isAtEdge = m_offset == m_lower || m_offset == m_upper;
++    if (std::abs(m_velocity) < 1 || (lastTime > 0_s && (isAtEdge || std::abs(m_velocity) < minimumVelocity))) {
+         m_offset = round(m_offset);
+         m_velocity = 0;
+     }
+-- 
+2.53.0
+

@@ -1,0 +1,81 @@
+From 933750df3927a174470c7f0f9a4b6e878cd0dabe Mon Sep 17 00:00:00 2001
+From: "Alejandro G. Castro" <alex@igalia.com>
+Date: Mon, 28 Dec 2026 11:08:01 +0100
+Subject: [PATCH] [CoordinatedGraphics] Don't lose the finger in a drag
+ https://bugs.webkit.org/show_bug.cgi?id=TODO
+
+Reviewed by NOBODY (OOPS!).
+
+A drag applied the delta of each event to the scroll position, which is rounded, so what
+the rounding dropped was lost: the contents didn't follow the finger, and in a drag slow
+enough they didn't move. Keep it for the next event.
+
+* Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp:
+(WebCore::roundingRemainder):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::handleWheelEvent):
+* Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h:
+---
+ ...ngTreeScrollingNodeDelegateCoordinated.cpp | 26 ++++++++++++++++++-
+ ...lingTreeScrollingNodeDelegateCoordinated.h |  2 ++
+ 2 files changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
+index 7f6d1b0bacd9..d47ebc82f7f8 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
+@@ -36,6 +36,16 @@
+ 
+ namespace WebCore {
+ 
++// What rounding the position left of a scroll. More than that means that the scroll was limited in that axis, by
++// the edge or by a snap point, which isn't to be caught up with.
++static FloatSize roundingRemainder(const FloatSize& delta, const FloatSize& scrolled)
++{
++    auto remainder = [](float left) {
++        return std::abs(left) <= 0.5f + LayoutUnit::epsilon() ? left : 0;
++    };
++    return { remainder(delta.width() - scrolled.width()), remainder(delta.height() - scrolled.height()) };
++}
++
+ ScrollingTreeScrollingNodeDelegateCoordinated::ScrollingTreeScrollingNodeDelegateCoordinated(ScrollingTreeScrollingNode& scrollingNode, bool scrollAnimatorEnabled)
+     : ThreadedScrollingTreeScrollingNodeDelegate(scrollingNode)
+     , m_scrollAnimatorEnabled(scrollAnimatorEnabled)
+@@ -68,7 +78,21 @@ bool ScrollingTreeScrollingNodeDelegateCoordinated::handleWheelEvent(const Platf
+ 
+     updateUserScrollInProgressForEvent(wheelEvent);
+ 
+-    return m_scrollController.handleWheelEvent(wheelEvent);
++    bool isDrag = wheelEvent.hasPreciseScrollingDeltas() && wheelEvent.momentumPhase() == PlatformWheelEventPhase::None
++        && (wheelEvent.phase() == PlatformWheelEventPhase::Began || wheelEvent.phase() == PlatformWheelEventPhase::Changed);
++    if (!isDrag || wheelEvent.phase() == PlatformWheelEventPhase::Began)
++        m_scrollRemainder = { };
++    if (!isDrag)
++        return m_scrollController.handleWheelEvent(wheelEvent);
++
++    // The scroll position is rounded, so without adding what the previous events left over, the contents
++    // would lose the finger, and a drag slow enough wouldn't scroll at all.
++    // Wheel deltas have the opposite sign of the scroll.
++    auto delta = m_scrollRemainder - wheelEvent.delta();
++    auto previousPosition = currentScrollPosition();
++    bool handled = m_scrollController.handleWheelEvent(wheelEvent.copyWithDeltaAndVelocity(-delta, wheelEvent.scrollingVelocity()));
++    m_scrollRemainder = roundingRemainder(delta, currentScrollPosition() - previousPosition);
++    return handled;
+ }
+ 
+ float ScrollingTreeScrollingNodeDelegateCoordinated::contentsScale() const
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h
+index 34212b64a91d..446a1c7ad8f4 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h
+@@ -58,6 +58,8 @@ private:
+     // ScrollingEffectsControllerClient.
+     bool scrollAnimationEnabled() const final { return m_scrollAnimatorEnabled; }
+ 
++    // The part of a drag that didn't make a whole device pixel yet.
++    FloatSize m_scrollRemainder;
+     bool m_scrollAnimatorEnabled { false };
+ #if USE(COORDINATED_GRAPHICS_ASYNC_SCROLLBAR)
+     const Ref<ScrollerPairCoordinated> m_scrollerPair;
+-- 
+2.53.0
+

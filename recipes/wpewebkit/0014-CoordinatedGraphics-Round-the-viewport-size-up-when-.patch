@@ -1,0 +1,37 @@
+From f40c8ab08736b850c394a37bab82105431df3d7a Mon Sep 17 00:00:00 2001
+From: "Alejandro G. Castro" <alex@igalia.com>
+Date: Sun, 27 Dec 2026 23:42:20 +0100
+Subject: [PATCH] [CoordinatedGraphics] Round the viewport size up when
+ choosing the size of the tiles https://bugs.webkit.org/show_bug.cgi?id=TODO
+
+Reviewed by NOBODY (OOPS!).
+
+The size of the viewport in device pixels was truncated, and the size of the
+contents rounded up. At a fractional device scale factor the contents were then a
+pixel or two wider than the tiles, so each row had two tiles of half the width and
+a third one of a pixel or two.
+
+* Source/WebCore/platform/graphics/coordinated/CoordinatedBackingStoreProxy.cpp:
+(WebCore::CoordinatedBackingStoreProxy::createOrDestroyTiles):
+---
+ .../graphics/coordinated/CoordinatedBackingStoreProxy.cpp     | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/Source/WebCore/platform/graphics/coordinated/CoordinatedBackingStoreProxy.cpp b/Source/WebCore/platform/graphics/coordinated/CoordinatedBackingStoreProxy.cpp
+index ec88d3cbfbee..0ff902e5f34d 100644
+--- a/Source/WebCore/platform/graphics/coordinated/CoordinatedBackingStoreProxy.cpp
++++ b/Source/WebCore/platform/graphics/coordinated/CoordinatedBackingStoreProxy.cpp
+@@ -321,7 +321,9 @@ void CoordinatedBackingStoreProxy::createOrDestroyTiles(CoordinatedPlatformLayer
+ 
+         bool tileSizeChanged = false;
+         if (!m_contentsRect.isEmpty()) {
+-            auto tileSize = computeTileSize(unscaledViewportSize.scaled(m_contentsScale), maxTextureSize);
++            // Rounded up, like the contents: at a fractional scale, tiles of a truncated width leave a column of
++            // a pixel or two at the right.
++            auto tileSize = computeTileSize(mapFromContents({ { }, unscaledViewportSize }).size(), maxTextureSize);
+             tileSizeChanged = m_tileSize != tileSize;
+             m_tileSize = WTF::move(tileSize);
+         }
+-- 
+2.53.0
+

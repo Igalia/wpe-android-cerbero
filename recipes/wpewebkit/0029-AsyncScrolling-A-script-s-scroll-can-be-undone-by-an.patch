@@ -1,0 +1,137 @@
+From 785eadb8bbe4e49049eec8d4df84859c87c0858d Mon Sep 17 00:00:00 2001
+From: "Alejandro G. Castro" <alex@igalia.com>
+Date: Mon, 28 Dec 2026 15:10:46 +0100
+Subject: [PATCH] [AsyncScrolling] A script's scroll can be undone by an older
+ position of the scrolling thread https://bugs.webkit.org/show_bug.cgi?id=TODO
+
+Reviewed by NOBODY (OOPS!).
+
+When a script scrolls, the main thread moves the page and commits the request to the
+scrolling tree. If the scrolling thread moved the same node between both, that position was
+still waiting for the main thread, which applied it while the request was handled or right
+after it. The scrolling thread was where the script asked, but the page stayed at the older
+position: scripts read it, and hit testing used it, until something scrolled again. A
+carousel that goes to one of its pages when the finger is lifted, while the drag still
+moves it, got there.
+
+Forget the positions of the node that the main thread didn't get yet before a script's request that
+isn't animated is handled, as the main thread is already where that request goes. If there were any,
+tell it the position after the request, before the answer to it, which can end the scroll. For the
+other requests those positions stay, in their order: animated and cancelled scrolls start from them,
+and the main thread isn't yet where a user's scroll goes. The ports with a remote scrolling tree
+ignore the positions that come before the answer to a request already.
+
+No new test: it depends on when both threads run, and couldn't be made to fail reliably.
+
+* Source/WebCore/page/scrolling/ScrollingTree.cpp:
+(WebCore::ScrollingTree::removePendingScrollPositionsForNode):
+* Source/WebCore/page/scrolling/ScrollingTree.h:
+* Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.cpp:
+(WebCore::mainThreadScrolledAlready):
+(WebCore::ScrollingTreeScrollingNode::handleScrollPositionRequests):
+(WebCore::ScrollingTreeScrollingNode::handleScrollPositionRequest):
+* Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.h:
+---
+ .../WebCore/page/scrolling/ScrollingTree.cpp  | 15 ++++++++++++++
+ Source/WebCore/page/scrolling/ScrollingTree.h |  2 ++
+ .../scrolling/ScrollingTreeScrollingNode.cpp  | 20 +++++++++++++++++--
+ .../scrolling/ScrollingTreeScrollingNode.h    |  2 +-
+ 4 files changed, 36 insertions(+), 3 deletions(-)
+
+diff --git a/Source/WebCore/page/scrolling/ScrollingTree.cpp b/Source/WebCore/page/scrolling/ScrollingTree.cpp
+index b28951f95c32..1ded09e395cd 100644
+--- a/Source/WebCore/page/scrolling/ScrollingTree.cpp
++++ b/Source/WebCore/page/scrolling/ScrollingTree.cpp
+@@ -1241,6 +1241,21 @@ void ScrollingTree::addPendingScrollUpdateInternal(ScrollUpdate&& update)
+     m_pendingScrollUpdates.append(WTF::move(update));
+ }
+ 
++std::optional<ScrollingLayerPositionAction> ScrollingTree::removePendingScrollPositionsForNode(ScrollingNodeID nodeID)
++{
++    Locker locker { m_pendingScrollUpdatesLock };
++    std::optional<ScrollingLayerPositionAction> layerPositionAction;
++    m_pendingScrollUpdates.removeAllMatching([&](auto& update) {
++        auto* data = std::get_if<ScrollUpdateData>(&update.data);
++        if (update.nodeID != nodeID || !data || data->updateType != ScrollUpdateType::PositionUpdate)
++            return false;
++        if (layerPositionAction != ScrollingLayerPositionAction::Set)
++            layerPositionAction = data->updateLayerPositionAction;
++        return true;
++    });
++    return layerPositionAction;
++}
++
+ void ScrollingTree::addPendingScrollUpdate(ScrollUpdate&& update)
+ {
+     addPendingScrollUpdateInternal(WTF::move(update));
+diff --git a/Source/WebCore/page/scrolling/ScrollingTree.h b/Source/WebCore/page/scrolling/ScrollingTree.h
+index 5e4246c075e1..55c4fb987cca 100644
+--- a/Source/WebCore/page/scrolling/ScrollingTree.h
++++ b/Source/WebCore/page/scrolling/ScrollingTree.h
+@@ -281,6 +281,8 @@ public:
+     WEBCORE_EXPORT void willProcessWheelEvent();
+ 
+     WEBCORE_EXPORT Vector<ScrollUpdate> takePendingScrollUpdates();
++    // Forgets the positions of the node that the main thread didn't get yet. If there were any, returns what it had to do with the layers.
++    std::optional<ScrollingLayerPositionAction> removePendingScrollPositionsForNode(ScrollingNodeID);
+     NODELETE WEBCORE_EXPORT bool hasPendingScrollUpdates();
+ 
+     virtual void removePendingScrollAnimationForNode(ScrollingNodeID) { }
+diff --git a/Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.cpp b/Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.cpp
+index fc161a5fea98..ba126ea9108d 100644
+--- a/Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.cpp
++++ b/Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.cpp
+@@ -426,19 +426,35 @@ void ScrollingTreeScrollingNode::requestKeyboardScroll(const RequestedKeyboardSc
+     scrollingTree()->scrollingTreeNodeRequestsKeyboardScroll(scrollingNodeID(), scrollData);
+ }
+ 
++static bool mainThreadScrolledAlready(const RequestedScrollData& request)
++{
++    return request.scrollType == ScrollType::Programmatic && request.requestType != ScrollRequestType::CancelAnimatedScroll && !isAnimatedUpdate(request.requestType);
++}
++
+ void ScrollingTreeScrollingNode::handleScrollPositionRequests(const ScrollRequestData& requestedScrollData)
+ {
++    // The main thread is already where a script scrolls without an animation. The scrolling thread may have moved the node after
++    // that, and the main thread would go back to that older position once it gets it, as the scroll of a script isn't told to it.
++    // For the other requests the main thread still needs that position, before what comes after it.
++    std::optional<ScrollingLayerPositionAction> removedPositionAction;
++    RefPtr tree = scrollingTree();
++    if (tree->isThreadedScrollingTree() && requestedScrollData.containsIf(mainThreadScrolledAlready))
++        removedPositionAction = tree->removePendingScrollPositionsForNode(scrollingNodeID());
++
+     for (auto& request : borrow(requestedScrollData))
+-        handleScrollPositionRequest(request);
++        handleScrollPositionRequest(request, removedPositionAction);
+ }
+ 
+-void ScrollingTreeScrollingNode::handleScrollPositionRequest(const RequestedScrollData& requestedScrollData)
++void ScrollingTreeScrollingNode::handleScrollPositionRequest(const RequestedScrollData& requestedScrollData, std::optional<ScrollingLayerPositionAction> removedPositionAction)
+ {
+     RefPtr tree = scrollingTree();
+     Ref node = *this;
+     auto shouldFireScrollEnd = ShouldFireScrollEnd::No;
+ 
+     auto scopeExit = WTF::makeScopeExit([&] {
++        // Before the answer, which can end the scroll.
++        if (tree && removedPositionAction && mainThreadScrolledAlready(requestedScrollData))
++            tree->scrollingTreeNodeDidScroll(node, *removedPositionAction);
+         if (tree)
+             tree->didHandleScrollRequestForNode(node->scrollingNodeID(), requestedScrollData.requestType, node->currentScrollPosition(), shouldFireScrollEnd, requestedScrollData.identifier);
+     });
+diff --git a/Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.h b/Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.h
+index 5099601f4ecb..3c10316daffc 100644
+--- a/Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.h
++++ b/Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.h
+@@ -218,7 +218,7 @@ protected:
+     bool shouldRubberBand(const PlatformWheelEvent&, EventTargeting) const;
+     bool shouldRubberBandOnSide(BoxSide, RectEdges<bool> pinnedEdges) const;
+ 
+-    void handleScrollPositionRequest(const RequestedScrollData&);
++    void handleScrollPositionRequest(const RequestedScrollData&, std::optional<ScrollingLayerPositionAction> removedPositionAction);
+ 
+     float rubberbandHyperbolicCoefficientForTesting() const;
+ 
+-- 
+2.53.0
+

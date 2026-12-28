@@ -1,0 +1,155 @@
+From 017e3088860a2705270ff8b7b81b02c7b36a3a6b Mon Sep 17 00:00:00 2001
+From: "Alejandro G. Castro" <alex@igalia.com>
+Date: Mon, 28 Dec 2026 14:25:28 +0100
+Subject: [PATCH] [GTK][WPE] Stop a smooth scroll when a gesture begins
+ https://bugs.webkit.org/show_bug.cgi?id=TODO
+
+Reviewed by NOBODY (OOPS!).
+
+When smooth scrolling is disabled in the settings, a smooth scroll that a script started
+went on under the finger that began to drag the contents, until the finger was lifted:
+only then the animation was stopped, for the fling. When smooth scrolling is enabled, each
+event of the drag starts an animation that replaces it, so it stopped, but by chance.
+
+Stop it when the gesture begins, as it is done with a fling.
+
+Test: fast/events/touch/touch-pan-stops-smooth-scroll.html
+
+* LayoutTests/fast/events/touch/touch-pan-stops-smooth-scroll-expected.txt: Added.
+* LayoutTests/fast/events/touch/touch-pan-stops-smooth-scroll.html: Added.
+* LayoutTests/platform/gtk/TestExpectations:
+* Source/WebCore/platform/ScrollingEffectsController.cpp:
+(WebCore::ScrollingEffectsController::processWheelEventForKineticScrolling):
+---
+ ...touch-pan-stops-smooth-scroll-expected.txt | 11 ++++
+ .../touch/touch-pan-stops-smooth-scroll.html  | 60 +++++++++++++++++++
+ LayoutTests/platform/gtk/TestExpectations     |  1 +
+ .../platform/ScrollingEffectsController.cpp   | 10 ++--
+ 4 files changed, 78 insertions(+), 4 deletions(-)
+ create mode 100644 LayoutTests/fast/events/touch/touch-pan-stops-smooth-scroll-expected.txt
+ create mode 100644 LayoutTests/fast/events/touch/touch-pan-stops-smooth-scroll.html
+
+diff --git a/LayoutTests/fast/events/touch/touch-pan-stops-smooth-scroll-expected.txt b/LayoutTests/fast/events/touch/touch-pan-stops-smooth-scroll-expected.txt
+new file mode 100644
+index 000000000000..cc2341fa9e4c
+--- /dev/null
++++ b/LayoutTests/fast/events/touch/touch-pan-stops-smooth-scroll-expected.txt
+@@ -0,0 +1,11 @@
++Tests that a touch pan takes the contents from a smooth scroll that a script started: the scroll stops when the pan begins, not when the finger is lifted.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS scroller.scrollTop > 0 is true
++PASS scroller.scrollTop < 5000 is true
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/fast/events/touch/touch-pan-stops-smooth-scroll.html b/LayoutTests/fast/events/touch/touch-pan-stops-smooth-scroll.html
+new file mode 100644
+index 000000000000..a95dcb0cbd56
+--- /dev/null
++++ b/LayoutTests/fast/events/touch/touch-pan-stops-smooth-scroll.html
+@@ -0,0 +1,60 @@
++<!DOCTYPE html> <!-- webkit-test-runner [ AsyncFrameScrollingEnabled=true AsyncOverflowScrollingEnabled=true ScrollAnimatorEnabled=false ] -->
++<html>
++<head>
++<script src="../../../resources/js-test.js"></script>
++<script src="../../../resources/ui-helper.js"></script>
++<style>
++#scroller {
++    position: absolute;
++    top: 0;
++    left: 0;
++    width: 300px;
++    height: 300px;
++    overflow: scroll;
++}
++
++#scroller > div {
++    height: 10000px;
++}
++</style>
++</head>
++<body>
++<div id="scroller"><div></div></div>
++<div id="console" style="position: absolute; top: 300px"></div>
++<script>
++description("Tests that a touch pan takes the contents from a smooth scroll that a script started: the scroll stops when the pan begins, not when the finger is lifted.");
++window.jsTestIsAsync = true;
++
++const scroller = document.getElementById("scroller");
++
++window.addEventListener("load", async () => {
++    if (!window.eventSender) {
++        debug("This test requires WebKitTestRunner.");
++        finishJSTest();
++        return;
++    }
++
++    await UIHelper.renderingComplete();
++
++    scroller.scrollTo({ top: 5000, behavior: "smooth" });
++    while (!scroller.scrollTop)
++        await UIHelper.renderingUpdate();
++
++    eventSender.addTouchPoint(100, 200);
++    await eventSender.asyncTouchStart();
++    for (let y = 180; y >= 120; y -= 20) {
++        eventSender.updateTouchPoint(0, 100, y);
++        await eventSender.asyncTouchMove();
++    }
++    // The finger rests, for longer than the smooth scroll takes.
++    await UIHelper.delayFor(1500);
++    shouldBeTrue("scroller.scrollTop > 0");
++    shouldBeTrue("scroller.scrollTop < 5000");
++
++    eventSender.releaseTouchPoint(0);
++    await eventSender.asyncTouchEnd();
++    finishJSTest();
++});
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/platform/gtk/TestExpectations b/LayoutTests/platform/gtk/TestExpectations
+index f376648e8284..7e5e9c2804c2 100644
+--- a/LayoutTests/platform/gtk/TestExpectations
++++ b/LayoutTests/platform/gtk/TestExpectations
+@@ -1312,6 +1312,7 @@ webkit.org/b/332352 fast/events/touch/touch-action-added-after-load.html [ Failu
+ webkit.org/b/332352 fast/events/touch/touch-action-in-scrolled-overflow.html [ Failure ]
+ webkit.org/b/332352 fast/events/touch/touch-pan-of-one-move-ends.html [ Failure ]
+ webkit.org/b/332352 fast/events/touch/touch-cancel-ends-scroll.html [ Failure ]
++webkit.org/b/332352 fast/events/touch/touch-pan-stops-smooth-scroll.html [ Failure ]
+ 
+ webkit.org/b/330505 [ Debug ] imported/w3c/web-platform-tests/hr-time/idlharness.any.serviceworker.html [ Failure Pass ]
+ 
+diff --git a/Source/WebCore/platform/ScrollingEffectsController.cpp b/Source/WebCore/platform/ScrollingEffectsController.cpp
+index 5f505d71d051..32569cacf591 100644
+--- a/Source/WebCore/platform/ScrollingEffectsController.cpp
++++ b/Source/WebCore/platform/ScrollingEffectsController.cpp
+@@ -370,15 +370,17 @@ bool ScrollingEffectsController::processWheelEventForKineticScrolling(const Plat
+ 
+     m_scrollHistory.append(event);
+ 
+-    if (!event.isEndOfNonMomentumScroll() && !event.isTransitioningToMomentumScroll())
+-        return false;
+-
+-    if (m_currentAnimation && !is<ScrollAnimationKinetic>(m_currentAnimation.get())) {
++    // A gesture takes the contents from any other animation when it begins, and its fling when it ends.
++    bool isEnd = event.isEndOfNonMomentumScroll() || event.isTransitioningToMomentumScroll();
++    if ((isEnd || event.phase() == PlatformWheelEventPhase::Began) && m_currentAnimation && !is<ScrollAnimationKinetic>(m_currentAnimation)) {
+         protect(m_currentAnimation)->stop();
+         m_currentAnimation = nullptr;
+         m_previousKineticAnimationInfo.initialVelocity = FloatSize();
+     }
+ 
++    if (!isEnd)
++        return false;
++
+     if (usesScrollSnap())
+         return false;
+ 
+-- 
+2.53.0
+

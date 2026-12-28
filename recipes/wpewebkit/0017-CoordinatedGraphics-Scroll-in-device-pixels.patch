@@ -1,0 +1,249 @@
+From 9a69a9561174a89c3e9991f8ad336e4cd7b3587a Mon Sep 17 00:00:00 2001
+From: "Alejandro G. Castro" <alex@igalia.com>
+Date: Mon, 28 Dec 2026 11:07:34 +0100
+Subject: [PATCH] [CoordinatedGraphics] Scroll in device pixels
+ https://bugs.webkit.org/show_bug.cgi?id=TODO
+
+Reviewed by NOBODY (OOPS!).
+
+The scrolling tree rounded scroll positions to whole CSS pixels. At a fractional
+device scale factor, usual in phones, most of those positions are between two
+device pixels, so the contents, painted on the grid of device pixels, were
+resampled and looked blurry, also at rest. The contents moved in jumps too: at
+2.625, a drag of a device pixel per frame stood still for two frames and jumped
+2.6 pixels in the next one.
+
+Round to device pixels instead, as the LayoutUnit next to each, for the main thread
+to be able to use the same position. scrollPosition() is still in whole CSS pixels
+for the main thread and the page, so tell LocalFrameView the exact position, and
+make the viewports follow it: fixed elements are laid out, and snapped, against the
+viewport where the scrolling tree shows the contents. Client coordinates follow it
+too, or fixed elements would be at a fraction of a pixel from where they are for
+scripts, which compare for example the top of a header with 0.
+
+The end of the contents may not be on the grid. Round also the position of the
+layers, for the contents to be sharp there.
+
+* Source/WebCore/page/LocalFrameView.cpp:
+(WebCore::LocalFrameView::scrollPositionRemainder const):
+(WebCore::LocalFrameView::visualViewportRect const):
+(WebCore::LocalFrameView::documentToClientOffset const):
+* Source/WebCore/page/LocalFrameView.h:
+* Source/WebCore/page/scrolling/AsyncScrollingCoordinator.cpp:
+(WebCore::AsyncScrollingCoordinator::reconcileScrollingState):
+* Source/WebCore/page/scrolling/coordinated/ScrollingTreeFrameScrollingNodeCoordinated.cpp:
+(WebCore::ScrollingTreeFrameScrollingNodeCoordinated::repositionScrollingLayers):
+* Source/WebCore/page/scrolling/coordinated/ScrollingTreeOverflowScrollingNodeCoordinated.cpp:
+(WebCore::ScrollingTreeOverflowScrollingNodeCoordinated::repositionScrollingLayers):
+* Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp:
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::contentsScale const):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::roundedToDevicePixels const):
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::adjustedScrollPosition const):
+* Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h:
+---
+ Source/WebCore/page/LocalFrameView.cpp        | 13 ++++++-
+ Source/WebCore/page/LocalFrameView.h          | 11 ++++++
+ .../scrolling/AsyncScrollingCoordinator.cpp   |  5 +++
+ ...llingTreeFrameScrollingNodeCoordinated.cpp |  2 +-
+ ...ngTreeOverflowScrollingNodeCoordinated.cpp |  2 +-
+ ...ngTreeScrollingNodeDelegateCoordinated.cpp | 37 +++++++++++++++++++
+ ...lingTreeScrollingNodeDelegateCoordinated.h |  6 +++
+ 7 files changed, 73 insertions(+), 3 deletions(-)
+
+diff --git a/Source/WebCore/page/LocalFrameView.cpp b/Source/WebCore/page/LocalFrameView.cpp
+index b2efbd5f90cb..ce2a8089fa35 100644
+--- a/Source/WebCore/page/LocalFrameView.cpp
++++ b/Source/WebCore/page/LocalFrameView.cpp
+@@ -2025,6 +2025,16 @@ void LocalFrameView::setSoftwareKeyboardHeightForTesting(std::optional<LayoutUni
+     m_softwareKeyboardHeightForTesting = height;
+ }
+ 
++FloatSize LocalFrameView::scrollPositionRemainder() const
++{
++#if USE(COORDINATED_GRAPHICS)
++    // Not after the main thread scrolls by itself, until the scrolling tree tells its position again.
++    if (roundedIntPoint(m_scrollingTreeScrollPosition) == scrollPosition())
++        return m_scrollingTreeScrollPosition - FloatPoint(scrollPosition());
++#endif
++    return { };
++}
++
+ LayoutSize LocalFrameView::baseLayoutViewportSize() const
+ {
+     return renderView() ? renderView()->borderBoxSize() : size();
+@@ -2119,6 +2129,7 @@ LayoutRect LocalFrameView::visibleDocumentRect(const FloatRect& visibleContentRe
+ LayoutRect LocalFrameView::visualViewportRect() const
+ {
+     FloatRect visibleContentRect = this->visibleContentRect(LegacyIOSDocumentVisibleRect);
++    visibleContentRect.move(scrollPositionRemainder());
+ 
+ #if !PLATFORM(IOS_FAMILY)
+     // visibleDocumentRect() scales the origin too, but the scroll position is already unscaled here.
+@@ -6714,7 +6725,7 @@ FloatSize LocalFrameView::documentToClientOffset() const
+     if (document && document->quirks().shouldUseLayoutViewportForClientRects())
+         clientOrigin = -toFloatSize(layoutViewportRect().location());
+     else
+-        clientOrigin = -toFloatSize(visibleContentRect().location());
++        clientOrigin = -toFloatSize(visibleContentRect().location()) - scrollPositionRemainder();
+ 
+     // Layout and visual viewports are affected by page zoom, so we need to factor that out.
+     return clientOrigin.scaled(1 / (m_frame->effectiveZoomFactor() * m_frame->frameScaleFactor()));
+diff --git a/Source/WebCore/page/LocalFrameView.h b/Source/WebCore/page/LocalFrameView.h
+index 5d1b2964a050..ebe0247598ad 100644
+--- a/Source/WebCore/page/LocalFrameView.h
++++ b/Source/WebCore/page/LocalFrameView.h
+@@ -324,6 +324,12 @@ public:
+     NODELETE WEBCORE_EXPORT void setVisualViewportOverrideRect(std::optional<LayoutRect>);
+     std::optional<LayoutRect> visualViewportOverrideRect() const { return m_visualViewportOverrideRect; }
+ 
++#if USE(COORDINATED_GRAPHICS)
++    // Where the scrolling tree has the contents, on the grid of device pixels. scrollPosition() is this in
++    // whole CSS pixels; the viewports use the exact one, for fixed elements to be laid out where they are shown.
++    void setScrollingTreeScrollPosition(const FloatPoint& position) { m_scrollingTreeScrollPosition = position; }
++#endif
++
+     // The height, in document coordinates, of the part of the view above the software keyboard,
+     // or std::nullopt when no software keyboard covers the view.
+     std::optional<LayoutUnit> heightAboveSoftwareKeyboard() const;
+@@ -937,6 +943,8 @@ private:
+ 
+     void updateScrollableAreaSet();
+     void updateLayoutViewport();
++    // What scrollPosition(), in whole CSS pixels, misses of the position in the scrolling tree.
++    FloatSize scrollPositionRemainder() const;
+ 
+     void enableSpeculativeTilingIfNeeded();
+     void speculativeTilingEnableTimerFired();
+@@ -1059,6 +1067,9 @@ private:
+     LayoutPoint m_layoutViewportOrigin;
+     std::optional<LayoutRect> m_layoutViewportOverrideRect;
+     std::optional<LayoutRect> m_visualViewportOverrideRect; // Used when the iOS keyboard is showing.
++#if USE(COORDINATED_GRAPHICS)
++    FloatPoint m_scrollingTreeScrollPosition;
++#endif
+     std::optional<LayoutUnit> m_softwareKeyboardHeightForTesting;
+ 
+     std::optional<ViewFloatRect> m_viewExposedRect;
+diff --git a/Source/WebCore/page/scrolling/AsyncScrollingCoordinator.cpp b/Source/WebCore/page/scrolling/AsyncScrollingCoordinator.cpp
+index aae1095923ef..5ed6d3c7aa77 100644
+--- a/Source/WebCore/page/scrolling/AsyncScrollingCoordinator.cpp
++++ b/Source/WebCore/page/scrolling/AsyncScrollingCoordinator.cpp
+@@ -890,6 +890,11 @@ void AsyncScrollingCoordinator::reconcileScrollingState(LocalFrameView& frameVie
+ 
+     std::optional<FloatRect> layoutViewportRect;
+ 
++#if USE(COORDINATED_GRAPHICS)
++    // First, as the updates of the viewports below use it.
++    frameView.setScrollingTreeScrollPosition(scrollPosition);
++#endif
++
+     if (layoutViewportOriginOrOverrideRect) {
+         WTF::switchOn(*layoutViewportOriginOrOverrideRect,
+             [&frameView](FloatPoint origin) {
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeFrameScrollingNodeCoordinated.cpp b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeFrameScrollingNodeCoordinated.cpp
+index 62f5ed77908a..b976fe038d2f 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeFrameScrollingNodeCoordinated.cpp
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeFrameScrollingNodeCoordinated.cpp
+@@ -108,7 +108,7 @@ void ScrollingTreeFrameScrollingNodeCoordinated::repositionScrollingLayers()
+     if (!scrollLayer)
+         return;
+ 
+-    auto scrollPosition = currentScrollPosition();
++    auto scrollPosition = delegate().roundedToDevicePixels(currentScrollPosition());
+     scrollLayer->setPositionForScrolling(-scrollPosition);
+ }
+ 
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeOverflowScrollingNodeCoordinated.cpp b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeOverflowScrollingNodeCoordinated.cpp
+index 96357fc07b5a..aef13adca359 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeOverflowScrollingNodeCoordinated.cpp
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeOverflowScrollingNodeCoordinated.cpp
+@@ -68,7 +68,7 @@ void ScrollingTreeOverflowScrollingNodeCoordinated::repositionScrollingLayers()
+     auto* scrollLayer = static_cast<CoordinatedPlatformLayer*>(scrollContainerLayer());
+     ASSERT(scrollLayer);
+ 
+-    auto scrollOffset = currentScrollOffset();
++    auto scrollOffset = delegate().roundedToDevicePixels(currentScrollOffset());
+     scrollLayer->setBoundsOriginForScrolling(scrollOffset);
+ 
+     delegate().updateVisibleLengths();
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
+index 76fdb0c24bff..7f6d1b0bacd9 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
+@@ -28,6 +28,7 @@
+ #include "ScrollingTreeScrollingNodeDelegateCoordinated.h"
+ 
+ #if ENABLE(ASYNC_SCROLLING) && USE(COORDINATED_GRAPHICS)
++#include "CoordinatedPlatformLayer.h"
+ #include "ScrollerCoordinated.h"
+ #include "ScrollingStateFrameScrollingNode.h"
+ #include "ScrollingTree.h"
+@@ -70,6 +71,42 @@ bool ScrollingTreeScrollingNodeDelegateCoordinated::handleWheelEvent(const Platf
+     return m_scrollController.handleWheelEvent(wheelEvent);
+ }
+ 
++float ScrollingTreeScrollingNodeDelegateCoordinated::contentsScale() const
++{
++    RefPtr layer = static_cast<CoordinatedPlatformLayer*>(scrollingNode()->scrolledContentsLayer());
++    if (!layer)
++        return 1;
++#if USE(TEXTURE_MAPPER)
++    Locker locker { layer->lock() };
++#endif
++    return layer->contentsScale();
++}
++
++FloatPoint ScrollingTreeScrollingNodeDelegateCoordinated::roundedToDevicePixels(const FloatPoint& position) const
++{
++    // In a page zoomed out, whole CSS pixels are finer than the device ones, and what scripts ask for.
++    float scale = std::max(contentsScale(), 1.f);
++    return { roundf(position.x() * scale) / scale, roundf(position.y() * scale) / scale };
++}
++
++FloatPoint ScrollingTreeScrollingNodeDelegateCoordinated::adjustedScrollPosition(const FloatPoint& position) const
++{
++    // Contents are painted on the grid of device pixels, and scroll in steps of one of them. Whole CSS pixels are
++    // uneven steps at a fractional scale factor: at 2.625, a slow scroll goes in jumps of 2 or 3 device pixels.
++    // The main thread keeps positions in LayoutUnits, so use one, for both threads to have the same position. It is
++    // the one just after the device pixel, as what is laid out against the one just before could snap to the previous.
++    FloatPoint adjustedPosition = ceiledLayoutPoint(roundedToDevicePixels(position));
++
++    // The end of the contents can be between two device pixels, and a scroll next to it wouldn't be at the edge.
++    auto minimumPosition = minimumScrollPosition();
++    auto maximumPosition = maximumScrollPosition();
++    if (position.x() <= minimumPosition.x() || position.x() >= maximumPosition.x())
++        adjustedPosition.setX(position.x());
++    if (position.y() <= minimumPosition.y() || position.y() >= maximumPosition.y())
++        adjustedPosition.setY(position.y());
++    return adjustedPosition;
++}
++
+ #if USE(COORDINATED_GRAPHICS_ASYNC_SCROLLBAR)
+ void ScrollingTreeScrollingNodeDelegateCoordinated::updateFromStateNode(const ScrollingStateScrollingNode& scrollingStateNode)
+ {
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h
+index 1683a4b79424..34212b64a91d 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.h
+@@ -43,12 +43,18 @@ public:
+     void updateVisibleLengths();
+     bool handleWheelEvent(const PlatformWheelEvent&);
+ 
++    // Contents are only sharp on the grid of device pixels.
++    FloatPoint roundedToDevicePixels(const FloatPoint&) const;
++
+ private:
+ #if USE(COORDINATED_GRAPHICS_ASYNC_SCROLLBAR)
+     // ThreadedScrollingTreeScrollingNodeDelegate
+     void updateFromStateNode(const ScrollingStateScrollingNode&) final;
+ #endif
+ 
++    float contentsScale() const;
++    FloatPoint adjustedScrollPosition(const FloatPoint&) const final;
++
+     // ScrollingEffectsControllerClient.
+     bool scrollAnimationEnabled() const final { return m_scrollAnimatorEnabled; }
+ 
+-- 
+2.53.0
+

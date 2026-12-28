@@ -1,0 +1,400 @@
+From ba7a8ec40dfa0c177a01fb3d8dbd5d7acf8c401a Mon Sep 17 00:00:00 2001
+From: "Alejandro G. Castro" <alex@igalia.com>
+Date: Mon, 28 Dec 2026 11:14:48 +0100
+Subject: [PATCH] [WPE] End the scroll when a touch is cancelled
+ https://bugs.webkit.org/show_bug.cgi?id=TODO
+
+Reviewed by NOBODY (OOPS!).
+
+When the system takes a touch away, for example for one of its own gestures, the touch is
+cancelled and has no touch up. The view dropped the gesture without telling the page, so
+the scroll of the drag went on until the next one, and a scroller stayed between two snap
+points.
+
+Send a wheel event with the phase that says so. The scrolling tree already knew it, but
+only cleared the list of nodes that scroll. Tell those nodes too, for them to end the
+gesture as when a finger is lifted, but without a fling. They have to know it, and that a
+finger was lifted, also when the page doesn't let them scroll any more: a page that locked
+its scroll during a drag was left in the middle of it.
+
+Test: fast/events/touch/touch-cancel-ends-scroll.html
+
+* LayoutTests/fast/events/touch/touch-cancel-ends-scroll-expected.txt: Added.
+* LayoutTests/fast/events/touch/touch-cancel-ends-scroll.html: Added.
+* LayoutTests/platform/gtk/TestExpectations:
+* LayoutTests/platform/wpe-legacy-api/TestExpectations:
+* Source/WebCore/page/scrolling/ScrollingTree.cpp:
+(WebCore::ScrollingTree::handleWheelEvent):
+(WebCore::ScrollingTree::cancelUserScrolls):
+* Source/WebCore/page/scrolling/ScrollingTree.h:
+* Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.cpp:
+(WebCore::ScrollingTreeScrollingNode::canHandleWheelEvent const):
+* Source/WebCore/platform/ScrollingEffectsController.cpp:
+(WebCore::ScrollingEffectsController::processWheelEventForKineticScrolling):
+(WebCore::ScrollingEffectsController::updateGestureInProgressState):
+* Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.cpp:
+(WKWPE::ViewPlatform::handleEvent):
+(WKWPE::ViewPlatform::cancelGesture):
+(WKWPE::ViewPlatform::cancelTouchPan):
+(WKWPE::ViewPlatform::sendTouchscreenScroll):
+(WKWPE::ViewPlatform::handleGesture):
+* Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.h:
+* Source/WebKit/WebProcess/WebPage/EventDispatcher.cpp:
+(WebKit::EventDispatcher::internalWheelEvent):
+---
+ .../touch-cancel-ends-scroll-expected.txt     | 11 ++++
+ .../touch/touch-cancel-ends-scroll.html       | 58 +++++++++++++++++++
+ LayoutTests/platform/gtk/TestExpectations     |  1 +
+ .../platform/wpe-legacy-api/TestExpectations  |  1 +
+ .../WebCore/page/scrolling/ScrollingTree.cpp  | 18 ++++++
+ Source/WebCore/page/scrolling/ScrollingTree.h |  7 ++-
+ .../scrolling/ScrollingTreeScrollingNode.cpp  |  6 ++
+ .../platform/ScrollingEffectsController.cpp   |  8 ++-
+ .../UIProcess/API/wpe/WPEWebViewPlatform.cpp  | 45 ++++++++++----
+ .../UIProcess/API/wpe/WPEWebViewPlatform.h    |  6 ++
+ .../WebProcess/WebPage/EventDispatcher.cpp    |  3 +
+ 11 files changed, 150 insertions(+), 14 deletions(-)
+ create mode 100644 LayoutTests/fast/events/touch/touch-cancel-ends-scroll-expected.txt
+ create mode 100644 LayoutTests/fast/events/touch/touch-cancel-ends-scroll.html
+
+diff --git a/LayoutTests/fast/events/touch/touch-cancel-ends-scroll-expected.txt b/LayoutTests/fast/events/touch/touch-cancel-ends-scroll-expected.txt
+new file mode 100644
+index 000000000000..5ef947f47777
+--- /dev/null
++++ b/LayoutTests/fast/events/touch/touch-cancel-ends-scroll-expected.txt
+@@ -0,0 +1,11 @@
++Tests that a touch pan ends when its touch is canceled: scroll snapping waits for the end of the pan.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS scroller.scrollTop > 20 is true
++PASS scroller.scrollTop became 0
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/fast/events/touch/touch-cancel-ends-scroll.html b/LayoutTests/fast/events/touch/touch-cancel-ends-scroll.html
+new file mode 100644
+index 000000000000..c357ac1151bf
+--- /dev/null
++++ b/LayoutTests/fast/events/touch/touch-cancel-ends-scroll.html
+@@ -0,0 +1,58 @@
++<!DOCTYPE html> <!-- webkit-test-runner [ AsyncFrameScrollingEnabled=true AsyncOverflowScrollingEnabled=true ] -->
++<html>
++<head>
++<script src="../../../resources/js-test.js"></script>
++<script src="../../../resources/ui-helper.js"></script>
++<style>
++#scroller {
++    position: absolute;
++    top: 0;
++    left: 0;
++    width: 300px;
++    height: 300px;
++    overflow: scroll;
++    scroll-snap-type: y mandatory;
++}
++
++#scroller > div {
++    height: 300px;
++    scroll-snap-align: start;
++}
++</style>
++</head>
++<body>
++<div id="scroller"><div></div><div></div><div></div></div>
++<div id="console" style="position: absolute; top: 300px"></div>
++<script>
++description("Tests that a touch pan ends when its touch is canceled: scroll snapping waits for the end of the pan.");
++window.jsTestIsAsync = true;
++
++const scroller = document.getElementById("scroller");
++
++window.addEventListener("load", async () => {
++    if (!window.eventSender) {
++        debug("This test requires WebKitTestRunner.");
++        finishJSTest();
++        return;
++    }
++
++    await UIHelper.renderingComplete();
++
++    eventSender.addTouchPoint(100, 200);
++    await eventSender.asyncTouchStart();
++    for (let y = 180; y >= 120; y -= 20) {
++        eventSender.updateTouchPoint(0, 100, y);
++        await eventSender.asyncTouchMove();
++    }
++    await UIHelper.renderingComplete();
++    shouldBeTrue("scroller.scrollTop > 20");
++
++    eventSender.cancelTouchPoint(0);
++    await eventSender.asyncTouchCancel();
++    await shouldBecomeEqual("scroller.scrollTop", "0");
++
++    finishJSTest();
++});
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/platform/gtk/TestExpectations b/LayoutTests/platform/gtk/TestExpectations
+index d90750626933..f376648e8284 100644
+--- a/LayoutTests/platform/gtk/TestExpectations
++++ b/LayoutTests/platform/gtk/TestExpectations
+@@ -1311,6 +1311,7 @@ webkit.org/b/332352 fast/events/touch/touch-action-pan-directions.html [ Failure
+ webkit.org/b/332352 fast/events/touch/touch-action-added-after-load.html [ Failure ]
+ webkit.org/b/332352 fast/events/touch/touch-action-in-scrolled-overflow.html [ Failure ]
+ webkit.org/b/332352 fast/events/touch/touch-pan-of-one-move-ends.html [ Failure ]
++webkit.org/b/332352 fast/events/touch/touch-cancel-ends-scroll.html [ Failure ]
+ 
+ webkit.org/b/330505 [ Debug ] imported/w3c/web-platform-tests/hr-time/idlharness.any.serviceworker.html [ Failure Pass ]
+ 
+diff --git a/LayoutTests/platform/wpe-legacy-api/TestExpectations b/LayoutTests/platform/wpe-legacy-api/TestExpectations
+index e6640b59ae2d..14ad5f1ef078 100644
+--- a/LayoutTests/platform/wpe-legacy-api/TestExpectations
++++ b/LayoutTests/platform/wpe-legacy-api/TestExpectations
+@@ -41,6 +41,7 @@ fast/events/touch/multi-touch-grouped-targets.html [ Skip ] # Timeout.
+ 
+ # libwpe has no touch cancel event, so the test runner cannot send one.
+ fast/events/touch/send-oncancel-event.html [ WontFix ]
++fast/events/touch/touch-cancel-ends-scroll.html [ WontFix ]
+ fast/events/touch/touch-slider-change-event.html [ WontFix ]
+ 
+ webkit.org/b/278719 fast/events/touch/basic-multi-touch-events-limited.html [ Failure ]
+diff --git a/Source/WebCore/page/scrolling/ScrollingTree.cpp b/Source/WebCore/page/scrolling/ScrollingTree.cpp
+index f0233df7a72e..b28951f95c32 100644
+--- a/Source/WebCore/page/scrolling/ScrollingTree.cpp
++++ b/Source/WebCore/page/scrolling/ScrollingTree.cpp
+@@ -189,6 +189,9 @@ WheelEventHandlingResult ScrollingTree::handleWheelEvent(const PlatformWheelEven
+         }
+ 
+         if (m_gestureState.handleGestureCancel(wheelEvent)) {
++#if USE(COORDINATED_GRAPHICS)
++            cancelUserScrolls(wheelEvent);
++#endif
+             clearNodesWithUserScrollInProgress();
+             return WheelEventHandlingResult::handled();
+         }
+@@ -235,6 +238,21 @@ WheelEventHandlingResult ScrollingTree::handleWheelEvent(const PlatformWheelEven
+     return result;
+ }
+ 
++#if USE(COORDINATED_GRAPHICS)
++void ScrollingTree::cancelUserScrolls(const PlatformWheelEvent& wheelEvent)
++{
++    HashSet<ScrollingNodeID> nodeIDs;
++    {
++        Locker locker { m_treeStateLock };
++        nodeIDs = m_treeState.nodesWithActiveUserScrolls;
++    }
++    for (auto nodeID : nodeIDs) {
++        if (RefPtr node = dynamicDowncast<ScrollingTreeScrollingNode>(nodeForID(nodeID)))
++            node->handleWheelEvent(wheelEvent, EventTargeting::NodeOnly);
++    }
++}
++#endif
++
+ WheelEventHandlingResult ScrollingTree::handleWheelEventWithNode(const PlatformWheelEvent& wheelEvent, OptionSet<WheelEventProcessingSteps> processingSteps, ScrollingTreeNode* startingNode, EventTargeting eventTargeting)
+ {
+     auto adjustedWheelEvent = wheelEvent;
+diff --git a/Source/WebCore/page/scrolling/ScrollingTree.h b/Source/WebCore/page/scrolling/ScrollingTree.h
+index 5f93bf53de94..5e4246c075e1 100644
+--- a/Source/WebCore/page/scrolling/ScrollingTree.h
++++ b/Source/WebCore/page/scrolling/ScrollingTree.h
+@@ -129,7 +129,7 @@ public:
+     void setScrollAnimationInProgressForNode(std::optional<ScrollingNodeID>, bool);
+ 
+     NODELETE WEBCORE_EXPORT bool hasNodeWithActiveScrollAnimations();
+-    NODELETE bool hasNodeWithActiveUserScroll();
++    NODELETE WEBCORE_EXPORT bool hasNodeWithActiveUserScroll();
+ 
+     virtual void invalidate() { }
+     WEBCORE_EXPORT bool commitTreeState(std::unique_ptr<ScrollingStateTree>&&, std::optional<LayerHostingContextIdentifier> = std::nullopt);
+@@ -339,6 +339,11 @@ protected:
+     static bool isUnscrollableRoot(const ScrollingTreeScrollingNode&);
+     WEBCORE_EXPORT WheelEventHandlingResult handleWheelEventWithNode(const PlatformWheelEvent&, OptionSet<WheelEventProcessingSteps>, ScrollingTreeNode*, EventTargeting = EventTargeting::Propagate);
+ 
++#if USE(COORDINATED_GRAPHICS)
++    // Tells the nodes that the user scrolls that their gesture was cancelled.
++    void cancelUserScrolls(const PlatformWheelEvent&);
++#endif
++
+     NODELETE void setMainFrameScrollPosition(FloatPoint);
+ 
+     NODELETE WEBCORE_EXPORT void setGestureState(std::optional<WheelScrollGestureState>);
+diff --git a/Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.cpp b/Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.cpp
+index 4b539fbc13f2..fc161a5fea98 100644
+--- a/Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.cpp
++++ b/Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.cpp
+@@ -236,6 +236,12 @@ bool ScrollingTreeScrollingNode::shouldRubberBand(const PlatformWheelEvent& whee
+ 
+ bool ScrollingTreeScrollingNode::canHandleWheelEvent(const PlatformWheelEvent& wheelEvent, EventTargeting eventTargeting) const
+ {
++#if PLATFORM(WPE) || PLATFORM(GTK)
++    // The end of a scroll has to get to the node also when the page doesn't let it scroll any more.
++    if ((wheelEvent.isEndOfNonMomentumScroll() || wheelEvent.isGestureCancel()) && isUserScrollInProgress())
++        return true;
++#endif
++
+     if (!canHaveScrollbars())
+         return false;
+ 
+diff --git a/Source/WebCore/platform/ScrollingEffectsController.cpp b/Source/WebCore/platform/ScrollingEffectsController.cpp
+index e4a9288a6adf..5f505d71d051 100644
+--- a/Source/WebCore/platform/ScrollingEffectsController.cpp
++++ b/Source/WebCore/platform/ScrollingEffectsController.cpp
+@@ -356,6 +356,12 @@ bool ScrollingEffectsController::processWheelEventForKineticScrolling(const Plat
+     if (event.phase() == PlatformWheelEventPhase::MayBegin)
+         return false;
+ 
++    // The finger wasn't lifted, so there is no fling.
++    if (event.isGestureCancel()) {
++        m_scrollHistory.clear();
++        return false;
++    }
++
+     if (!event.hasPreciseScrollingDeltas()) {
+         m_scrollHistory.clear();
+         m_previousKineticAnimationInfo.initialVelocity = FloatSize();
+@@ -430,7 +436,7 @@ void ScrollingEffectsController::updateGestureInProgressState(const PlatformWhee
+     if (wheelEvent.phase() == PlatformWheelEventPhase::MayBegin)
+         return;
+ 
+-    m_inScrollGesture = wheelEvent.hasPreciseScrollingDeltas() && !wheelEvent.isEndOfNonMomentumScroll() && !wheelEvent.isTransitioningToMomentumScroll();
++    m_inScrollGesture = wheelEvent.hasPreciseScrollingDeltas() && !wheelEvent.isEndOfNonMomentumScroll() && !wheelEvent.isTransitioningToMomentumScroll() && !wheelEvent.isGestureCancel();
+ #else
+     UNUSED_PARAM(wheelEvent);
+ #endif
+diff --git a/Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.cpp b/Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.cpp
+index 102d56f1f994..0b84a56d4986 100644
+--- a/Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.cpp
++++ b/Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.cpp
+@@ -421,10 +421,7 @@ gboolean ViewPlatform::handleEvent(WPEEvent* event)
+ #if ENABLE(TOUCH_EVENTS)
+     // A touch stops kinetic scrolling, as fingers touching a trackpad do. Only the first finger, so that another one doesn't interrupt a drag.
+     if (double x, y; wpe_event_get_event_type(event) == WPE_EVENT_TOUCH_DOWN && m_touchEvents.isEmpty() && wpe_event_get_position(event, &x, &y)) {
+-        GRefPtr<WPEEvent> simulatedScrollEvent = adoptGRef(wpe_event_scroll_new(
+-            m_wpeView.get(), WPE_INPUT_SOURCE_TOUCHSCREEN, wpe_event_get_time(event), static_cast<WPEModifiers>(0), 0, 0, TRUE, FALSE, x, y
+-        ));
+-        page().handleNativeWheelEvent(WebKit::NativeWebWheelEvent::create(simulatedScrollEvent.get(), WebWheelEvent::Phase::MayBegin));
++        sendTouchscreenScroll(wpe_event_get_time(event), x, y, 0, 0, WebWheelEvent::Phase::MayBegin);
+     }
+ #endif
+ 
+@@ -505,24 +502,50 @@ gboolean ViewPlatform::handleEvent(WPEEvent* event)
+ 
+ void ViewPlatform::cancelGesture()
+ {
+-    m_touchPanInProgress = false;
++    cancelTouchPan();
+     if (auto* gestureController = wpe_view_get_gesture_controller(m_wpeView.get()))
+         wpe_gesture_controller_cancel(gestureController);
+ }
+ 
++void ViewPlatform::cancelTouchPan()
++{
++    m_touchPanInProgress = false;
++
++    // Without an end, the page would go on in the scroll until the next one.
++    auto lastScrollEvent = std::exchange(m_touchPanScrollEvent, nullptr);
++    if (!lastScrollEvent)
++        return;
++
++    double x, y;
++    wpe_event_get_position(lastScrollEvent.get(), &x, &y);
++    sendTouchscreenScroll(wpe_event_get_time(lastScrollEvent.get()), x, y, 0, 0, WebWheelEvent::Phase::Cancelled);
++}
++
++GRefPtr<WPEEvent> ViewPlatform::sendTouchscreenScroll(uint32_t time, double x, double y, double deltaX, double deltaY, WebWheelEvent::Phase phase)
++{
++    GRefPtr<WPEEvent> scrollEvent = adoptGRef(wpe_event_scroll_new(
++        m_wpeView.get(), WPE_INPUT_SOURCE_TOUCHSCREEN, time, static_cast<WPEModifiers>(0), deltaX, deltaY, TRUE, FALSE, x, y
++    ));
++    page().handleNativeWheelEvent(WebKit::NativeWebWheelEvent::create(scrollEvent.get(), phase));
++    return scrollEvent;
++}
++
+ void ViewPlatform::handleGesture(WPEEvent* event)
+ {
+     auto* gestureController = wpe_view_get_gesture_controller(m_wpeView.get());
+     if (!gestureController)
+         return;
+ 
+-    if (!wpe_gesture_controller_handle_event(gestureController, event)) {
++    bool wasHandled = wpe_gesture_controller_handle_event(gestureController, event);
++    WPEGesture gesture = wpe_gesture_controller_get_gesture(gestureController);
++    if (gesture != WPE_GESTURE_DRAG)
++        cancelTouchPan();
++
++    if (!wasHandled) {
+         cancelLongPress();
+         return;
+     }
+ 
+-    WPEGesture gesture = wpe_gesture_controller_get_gesture(gestureController);
+-
+     // The gesture controller keeps reporting a drag after its touch sequence ends, until a new sequence
+     // starts, so track the pan here. A touch down of another finger is not accepted and keeps the pan.
+     m_touchPanInProgress = gesture == WPE_GESTURE_DRAG && wpe_event_get_event_type(event) != WPE_EVENT_TOUCH_UP;
+@@ -589,10 +612,8 @@ void ViewPlatform::handleGesture(WPEEvent* event)
+                 return;
+ #endif
+ 
+-            GRefPtr<WPEEvent> simulatedScrollEvent = adoptGRef(wpe_event_scroll_new(
+-                m_wpeView.get(), WPE_INPUT_SOURCE_TOUCHSCREEN, wpe_event_get_time(event), static_cast<WPEModifiers>(0), dx, dy, TRUE, FALSE, x, y
+-            ));
+-            page().handleNativeWheelEvent(WebKit::NativeWebWheelEvent::create(simulatedScrollEvent.get(), phase));
++            auto scrollEvent = sendTouchscreenScroll(wpe_event_get_time(event), x, y, dx, dy, phase);
++            m_touchPanScrollEvent = phase == WebWheelEvent::Phase::Ended ? nullptr : WTF::move(scrollEvent);
+         }
+         break;
+     }
+diff --git a/Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.h b/Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.h
+index 582d44db201a..7667a81af094 100644
+--- a/Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.h
++++ b/Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.h
+@@ -43,6 +43,7 @@ namespace WebKit {
+ class AcceleratedBackingStore;
+ class ViewSnapshot;
+ class WebPlatformTouchPoint;
++enum class WebEventPhase : uint8_t;
+ }
+ 
+ namespace WKWPE {
+@@ -102,6 +103,9 @@ private:
+     Vector<WebKit::WebPlatformTouchPoint> touchPointsForEvent(WPEEvent*);
+ #endif
+ 
++    GRefPtr<WPEEvent> sendTouchscreenScroll(uint32_t time, double x, double y, double deltaX, double deltaY, WebKit::WebEventPhase);
++    void cancelTouchPan();
++
+     void dispatchPendingNextPresentationUpdateCallbacks();
+ 
+     gboolean handleEvent(WPEEvent*);
+@@ -131,6 +135,8 @@ private:
+     double m_longPressY { 0 };
+ #endif // ENABLE(CONTEXT_MENUS)
+     bool m_touchPanInProgress { false };
++    // The last scroll event sent to the page for a touch pan that hasn't ended.
++    GRefPtr<WPEEvent> m_touchPanScrollEvent;
+ };
+ 
+ } // namespace WKWPE
+diff --git a/Source/WebKit/WebProcess/WebPage/EventDispatcher.cpp b/Source/WebKit/WebProcess/WebPage/EventDispatcher.cpp
+index ab910d379df0..82aecd4e2061 100644
+--- a/Source/WebKit/WebProcess/WebPage/EventDispatcher.cpp
++++ b/Source/WebKit/WebProcess/WebPage/EventDispatcher.cpp
+@@ -172,6 +172,9 @@ void EventDispatcher::internalWheelEvent(PageIdentifier pageID, const WebWheelEv
+         if ((platformWheelEvent.phase() == PlatformWheelEventPhase::Changed || platformWheelEvent.phase() == PlatformWheelEventPhase::Ended)
+             && scrollingTree->isUserScrollInProgressAtEventLocation(platformWheelEvent))
+             useMainThreadForScrolling = false;
++        // A cancellation ends the scroll wherever it is.
++        if (platformWheelEvent.isGestureCancel() && scrollingTree->hasNodeWithActiveUserScroll())
++            useMainThreadForScrolling = false;
+ #endif
+ 
+         scrollingTree->willProcessWheelEvent();
+-- 
+2.53.0
+

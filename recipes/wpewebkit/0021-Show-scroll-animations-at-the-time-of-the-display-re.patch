@@ -1,0 +1,225 @@
+From b0742646d5d6bd98eef2818d19e1a9d9935df257 Mon Sep 17 00:00:00 2001
+From: "Alejandro G. Castro" <alex@igalia.com>
+Date: Mon, 28 Dec 2026 11:08:21 +0100
+Subject: [PATCH] Show scroll animations at the time of the display refresh
+ https://bugs.webkit.org/show_bug.cgi?id=TODO
+
+Reviewed by NOBODY (OOPS!).
+
+Scroll animations were serviced for the time at which the scrolling thread handled each
+display refresh. The refresh comes from the UI process through two more threads, with a
+delay that isn't always the same (between 0.2 and 1.4 ms in an idle Android emulator),
+so a fling moved in uneven steps. Send the time of the refresh from the UI process, where
+the display link fires, and show the animations at that time.
+
+This changes also the ports of Apple with a display link in the UI process.
+
+* Source/WebCore/page/scrolling/ThreadedScrollingCoordinator.cpp:
+(WebCore::ThreadedScrollingCoordinator::didCompleteRenderingUpdate):
+* Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp:
+(WebCore::ThreadedScrollingTree::displayDidRefreshOnScrollingThread):
+(WebCore::ThreadedScrollingTree::displayDidRefreshAt):
+(WebCore::ThreadedScrollingTree::displayDidRefresh): Deleted.
+* Source/WebCore/page/scrolling/ThreadedScrollingTree.h:
+* Source/WebCore/platform/ScrollingEffectsController.cpp:
+(WebCore::ScrollingEffectsController::animationCallback):
+* Source/WebKit/UIProcess/DisplayLinkProcessProxyClient.cpp:
+(WebKit::DisplayLinkProcessProxyClient::displayLinkFired):
+* Source/WebKit/WebProcess/WebPage/EventDispatcher.cpp:
+(WebKit::EventDispatcher::notifyScrollingTreesDisplayDidRefresh):
+(WebKit::EventDispatcher::displayDidRefresh):
+* Source/WebKit/WebProcess/WebPage/EventDispatcher.h:
+* Source/WebKit/WebProcess/WebPage/EventDispatcher.messages.in:
+---
+ .../scrolling/ThreadedScrollingCoordinator.cpp     |  2 +-
+ .../page/scrolling/ThreadedScrollingTree.cpp       | 14 +++++++-------
+ .../WebCore/page/scrolling/ThreadedScrollingTree.h |  4 ++--
+ .../platform/ScrollingEffectsController.cpp        |  3 ++-
+ .../UIProcess/DisplayLinkProcessProxyClient.cpp    |  2 +-
+ .../WebKit/WebProcess/WebPage/EventDispatcher.cpp  |  8 ++++----
+ Source/WebKit/WebProcess/WebPage/EventDispatcher.h |  4 ++--
+ .../WebProcess/WebPage/EventDispatcher.messages.in |  2 +-
+ 8 files changed, 20 insertions(+), 19 deletions(-)
+
+diff --git a/Source/WebCore/page/scrolling/ThreadedScrollingCoordinator.cpp b/Source/WebCore/page/scrolling/ThreadedScrollingCoordinator.cpp
+index 0b18ccd872a8..7d036bc58f7a 100644
+--- a/Source/WebCore/page/scrolling/ThreadedScrollingCoordinator.cpp
++++ b/Source/WebCore/page/scrolling/ThreadedScrollingCoordinator.cpp
+@@ -130,7 +130,7 @@ void ThreadedScrollingCoordinator::didCompleteRenderingUpdate()
+     threadedScrollingTree->didCompleteRenderingUpdate();
+ 
+     // When scroll animations are running on the scrolling thread, we need something to continually tickle the
+-    // DisplayRefreshMonitor so that ThreadedScrollingTree::displayDidRefresh() will get called to service those animations.
++    // DisplayRefreshMonitor so that ThreadedScrollingTree::displayDidRefreshAt() will get called to service those animations.
+     // We can achieve this by scheduling a rendering update; this won't cause extra work, since scrolling thread scrolls
+     // will end up triggering these anyway.
+     if (threadedScrollingTree->hasNodeWithActiveScrollAnimations())
+diff --git a/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp b/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp
+index 716dc4587a7f..fab152f79817 100644
+--- a/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp
++++ b/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp
+@@ -556,18 +556,18 @@ void ThreadedScrollingTree::delayedRenderingUpdateDetectionTimerFired()
+     m_state = SynchronizationState::Desynchronized;
+ }
+ 
+-void ThreadedScrollingTree::displayDidRefreshOnScrollingThread()
++void ThreadedScrollingTree::displayDidRefreshOnScrollingThread(MonotonicTime refreshTime)
+ {
+     TraceScope tracingScope(ScrollingThreadDisplayDidRefreshStart, ScrollingThreadDisplayDidRefreshEnd, displayID());
+     ASSERT(ScrollingThread::isCurrentThread());
+ 
+     Locker locker { m_treeLock };
+     
+-    auto now = MonotonicTime::now();
+-    m_lastDisplayDidRefreshTime = now;
++    m_lastDisplayDidRefreshTime = MonotonicTime::now();
+     // The last movement of an animation that ends in this refresh has to be shown too.
+     bool movesLayers = scrollingThreadMovesLayers();
+-    serviceScrollAnimations(now);
++    // The refresh gets to this thread with some delay, a different one each time, that isn't to be seen in the scroll.
++    serviceScrollAnimations(refreshTime);
+ 
+     if (movesLayers || scrollingThreadMovesLayers())
+         m_state = SynchronizationState::Desynchronized;
+@@ -591,7 +591,7 @@ void ThreadedScrollingTree::displayDidRefreshOnScrollingThread()
+     }
+ }
+ 
+-void ThreadedScrollingTree::displayDidRefresh(PlatformDisplayID displayID)
++void ThreadedScrollingTree::displayDidRefreshAt(PlatformDisplayID displayID, MonotonicTime refreshTime)
+ {
+     bool scrollingThreadIsActive = hasRecentActivity();
+ 
+@@ -604,8 +604,8 @@ void ThreadedScrollingTree::displayDidRefresh(PlatformDisplayID displayID)
+     if (!scrollingThreadIsActive)
+         return;
+ 
+-    ScrollingThread::dispatch([protectedThis = Ref { *this }]() {
+-        protectedThis->displayDidRefreshOnScrollingThread();
++    ScrollingThread::dispatch([protectedThis = Ref { *this }, refreshTime] {
++        protectedThis->displayDidRefreshOnScrollingThread(refreshTime);
+     });
+ }
+ 
+diff --git a/Source/WebCore/page/scrolling/ThreadedScrollingTree.h b/Source/WebCore/page/scrolling/ThreadedScrollingTree.h
+index 954d898152d4..54d74d78fdd8 100644
+--- a/Source/WebCore/page/scrolling/ThreadedScrollingTree.h
++++ b/Source/WebCore/page/scrolling/ThreadedScrollingTree.h
+@@ -60,7 +60,7 @@ public:
+ 
+     void invalidate() override;
+ 
+-    void displayDidRefresh(PlatformDisplayID) override;
++    WEBCORE_EXPORT void displayDidRefreshAt(PlatformDisplayID, MonotonicTime refreshTime);
+ 
+     NODELETE void didScheduleRenderingUpdate();
+     void willStartRenderingUpdate();
+@@ -121,7 +121,7 @@ private:
+     void didCommitTree() final;
+     void didCommitTreeOnScrollingThread() WTF_REQUIRES_LOCK(m_treeLock);
+ 
+-    void displayDidRefreshOnScrollingThread();
++    void displayDidRefreshOnScrollingThread(MonotonicTime refreshTime);
+     void waitForRenderingUpdateCompletionOrTimeout() WTF_REQUIRES_LOCK(m_treeLock);
+ 
+     // Whether the scrolling thread moves the layers in every display refresh, instead of leaving the refreshes in
+diff --git a/Source/WebCore/platform/ScrollingEffectsController.cpp b/Source/WebCore/platform/ScrollingEffectsController.cpp
+index d6898fb676cd..95aba7567735 100644
+--- a/Source/WebCore/platform/ScrollingEffectsController.cpp
++++ b/Source/WebCore/platform/ScrollingEffectsController.cpp
+@@ -59,8 +59,9 @@ ScrollingEffectsController::ScrollingEffectsController(ScrollingEffectsControlle
+ void ScrollingEffectsController::animationCallback(MonotonicTime currentTime)
+ {
+     if (m_currentAnimation) {
++        // The current time is that of a display refresh, which can be a bit older than the animation.
+         if (CheckedRef currentAnimation = *m_currentAnimation; currentAnimation->isActive())
+-            currentAnimation->serviceAnimation(currentTime);
++            currentAnimation->serviceAnimation(std::max(currentTime, currentAnimation->startTime()));
+ 
+         if (m_currentAnimation && !protect(m_currentAnimation)->isActive())
+             m_currentAnimation = nullptr;
+diff --git a/Source/WebKit/UIProcess/DisplayLinkProcessProxyClient.cpp b/Source/WebKit/UIProcess/DisplayLinkProcessProxyClient.cpp
+index 69216f131c93..272936b478e8 100644
+--- a/Source/WebKit/UIProcess/DisplayLinkProcessProxyClient.cpp
++++ b/Source/WebKit/UIProcess/DisplayLinkProcessProxyClient.cpp
+@@ -60,7 +60,7 @@ void DisplayLinkProcessProxyClient::displayLinkFired(WebCore::PlatformDisplayID
+         return;
+ 
+     if (wantsFullSpeedUpdates)
+-        connection->send(Messages::EventDispatcher::DisplayDidRefresh(displayID, displayUpdate, anyObserverWantsCallback), 0, { }, Thread::QOS::UserInteractive);
++        connection->send(Messages::EventDispatcher::DisplayDidRefresh(displayID, displayUpdate, MonotonicTime::now(), anyObserverWantsCallback), 0, { }, Thread::QOS::UserInteractive);
+     else if (anyObserverWantsCallback)
+         connection->send(Messages::WebProcess::DisplayDidRefresh(displayID, displayUpdate), 0, { }, Thread::QOS::UserInteractive);
+ }
+diff --git a/Source/WebKit/WebProcess/WebPage/EventDispatcher.cpp b/Source/WebKit/WebProcess/WebPage/EventDispatcher.cpp
+index 5c9748ce3e39..8feddb731bac 100644
+--- a/Source/WebKit/WebProcess/WebPage/EventDispatcher.cpp
++++ b/Source/WebKit/WebProcess/WebPage/EventDispatcher.cpp
+@@ -377,17 +377,17 @@ void EventDispatcher::dispatchGestureEvent(FrameIdentifier frameID, PageIdentifi
+ }
+ #endif
+ 
+-void EventDispatcher::notifyScrollingTreesDisplayDidRefresh(PlatformDisplayID displayID)
++void EventDispatcher::notifyScrollingTreesDisplayDidRefresh(PlatformDisplayID displayID, MonotonicTime refreshTime)
+ {
+ #if ENABLE(ASYNC_SCROLLING) && ENABLE(SCROLLING_THREAD)
+     Locker locker { m_scrollingTreesLock };
+     for (Ref scrollingTree : m_scrollingTrees.values())
+-        scrollingTree->displayDidRefresh(displayID);
++        scrollingTree->displayDidRefreshAt(displayID, refreshTime);
+ #endif
+ }
+ 
+ #if HAVE(DISPLAY_LINK)
+-void EventDispatcher::displayDidRefresh(PlatformDisplayID displayID, const DisplayUpdate& displayUpdate, bool sendToMainThread)
++void EventDispatcher::displayDidRefresh(PlatformDisplayID displayID, const DisplayUpdate& displayUpdate, MonotonicTime refreshTime, bool sendToMainThread)
+ {
+     tracePoint(DisplayRefreshDispatchingToMainThread, displayID, sendToMainThread);
+ 
+@@ -397,7 +397,7 @@ void EventDispatcher::displayDidRefresh(PlatformDisplayID displayID, const Displ
+     m_momentumEventDispatcher->displayDidRefresh(displayID);
+ #endif
+ 
+-    notifyScrollingTreesDisplayDidRefresh(displayID);
++    notifyScrollingTreesDisplayDidRefresh(displayID, refreshTime);
+ 
+     if (!sendToMainThread)
+         return;
+diff --git a/Source/WebKit/WebProcess/WebPage/EventDispatcher.h b/Source/WebKit/WebProcess/WebPage/EventDispatcher.h
+index 8ea831d50116..7b53638c3637 100644
+--- a/Source/WebKit/WebProcess/WebPage/EventDispatcher.h
++++ b/Source/WebKit/WebProcess/WebPage/EventDispatcher.h
+@@ -116,7 +116,7 @@ public:
+ 
+     void initializeConnection(IPC::Connection&);
+ 
+-    void notifyScrollingTreesDisplayDidRefresh(WebCore::PlatformDisplayID);
++    void notifyScrollingTreesDisplayDidRefresh(WebCore::PlatformDisplayID, MonotonicTime refreshTime = MonotonicTime::now());
+ 
+ private:
+     // IPC::MessageReceiver overrides.
+@@ -151,7 +151,7 @@ private:
+ #endif
+ 
+ #if HAVE(DISPLAY_LINK)
+-    void displayDidRefresh(WebCore::PlatformDisplayID, const WebCore::DisplayUpdate&, bool sendToMainThread);
++    void displayDidRefresh(WebCore::PlatformDisplayID, const WebCore::DisplayUpdate&, MonotonicTime refreshTime, bool sendToMainThread);
+ #endif
+ 
+ #if ENABLE(SCROLLING_THREAD)
+diff --git a/Source/WebKit/WebProcess/WebPage/EventDispatcher.messages.in b/Source/WebKit/WebProcess/WebPage/EventDispatcher.messages.in
+index 0ba646468837..94215f269366 100644
+--- a/Source/WebKit/WebProcess/WebPage/EventDispatcher.messages.in
++++ b/Source/WebKit/WebProcess/WebPage/EventDispatcher.messages.in
+@@ -36,7 +36,7 @@ messages -> EventDispatcher {
+     GestureEvent(WebCore::FrameIdentifier frameID, WebCore::PageIdentifier pageID, Ref<WebKit::WebGestureEvent> event) -> (enum:uint32_t std::optional<WebKit::WebEventType> eventType, bool handled, struct std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData) MainThreadCallback
+ #endif
+ #if HAVE(DISPLAY_LINK)
+-    DisplayDidRefresh(uint32_t displayID, struct WebCore::DisplayUpdate update, bool sendToMainThread)
++    DisplayDidRefresh(uint32_t displayID, struct WebCore::DisplayUpdate update, MonotonicTime refreshTime, bool sendToMainThread)
+ #endif
+ 
+ #if ENABLE(MOMENTUM_EVENT_DISPATCHER)
+-- 
+2.53.0
+

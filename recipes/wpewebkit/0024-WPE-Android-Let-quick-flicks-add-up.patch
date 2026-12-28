@@ -1,0 +1,410 @@
+From 8bef774107ec259aedc487e3d57e944552a49a82 Mon Sep 17 00:00:00 2001
+From: "Alejandro G. Castro" <alex@igalia.com>
+Date: Mon, 28 Dec 2026 12:14:02 +0100
+Subject: [PATCH] [WPE][Android] Let quick flicks add up
+ https://bugs.webkit.org/show_bug.cgi?id=TODO
+
+Reviewed by NOBODY (OOPS!).
+
+A finger that came down on a fling stopped the page, also when it was starting the next
+of a few quick flicks. So each flick stopped the page for a moment, and the speed never
+grew: six flicks that moved a page 155000 pixels in Chrome moved it 19000 in WebKit.
+
+Do as Chrome does: while the finger may be doing another flick in the same direction, the
+fling goes on under it, and the speed of the next fling is added to it. When the finger
+rests for 50 ms, slows down or moves in another direction, the fling stops and the finger
+drags the page.
+
+Test: Tools/TestWebKitAPI/Tests/WebCore/glib/ScrollAnimationKineticAndroid.cpp
+
+* Source/WebCore/PlatformWPE.cmake:
+* Source/WebCore/platform/ScrollAnimationKinetic.h:
+(WebCore::ScrollAnimationKinetic::goesOnDuringGesture):
+* Source/WebCore/platform/ScrollingEffectsController.cpp:
+(WebCore::ScrollingEffectsController::processWheelEventForKineticScrolling):
+* Source/WebCore/platform/android/ScrollAnimationKineticAndroid.cpp:
+(WebCore::ScrollAnimationKineticAndroid::goesOnDuringGesture):
+(WebCore::ScrollAnimationKineticAndroid::accumulateVelocityFromPreviousGesture):
+(WebCore::ScrollAnimationKineticAndroid::startAnimatedScrollWithInitialVelocity):
+(WebCore::ScrollAnimationKineticAndroid::serviceAnimation):
+* Source/WebCore/platform/android/ScrollAnimationKineticAndroid.h:
+* Tools/TestWebKitAPI/PlatformWPE.cmake:
+* Tools/TestWebKitAPI/Tests/WebCore/glib/ScrollAnimationKineticAndroid.cpp: Added.
+(TestWebKitAPI::TEST(ScrollAnimationKineticAndroid, FlingGoesOnUnderTheNextFlick)):
+(TestWebKitAPI::TEST(ScrollAnimationKineticAndroid, RestingFingerStopsTheFling)):
+(TestWebKitAPI::TEST(ScrollAnimationKineticAndroid, FingerTakesThePageFromTheFling)):
+(TestWebKitAPI::TEST(ScrollAnimationKineticAndroid, DoesNotAddToSlowOrOppositeFlings)):
+(TestWebKitAPI::TEST(ScrollAnimationKineticAndroid, DoesNotAddInAnAxisThatDoesNotScrollAnyMore)):
+---
+ Source/WebCore/PlatformWPE.cmake              |   4 +
+ .../WebCore/platform/ScrollAnimationKinetic.h |   5 +-
+ .../platform/ScrollingEffectsController.cpp   |   7 +
+ .../android/ScrollAnimationKineticAndroid.cpp |  63 ++++++-
+ .../android/ScrollAnimationKineticAndroid.h   |   9 +-
+ Tools/TestWebKitAPI/PlatformWPE.cmake         |   1 +
+ .../glib/ScrollAnimationKineticAndroid.cpp    | 161 ++++++++++++++++++
+ 7 files changed, 245 insertions(+), 5 deletions(-)
+ create mode 100644 Tools/TestWebKitAPI/Tests/WebCore/glib/ScrollAnimationKineticAndroid.cpp
+
+diff --git a/Source/WebCore/PlatformWPE.cmake b/Source/WebCore/PlatformWPE.cmake
+index 1c9719d48c97..e70d1a98d12e 100644
+--- a/Source/WebCore/PlatformWPE.cmake
++++ b/Source/WebCore/PlatformWPE.cmake
+@@ -54,7 +54,11 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
+     accessibility/atspi/AccessibilityObjectAtspi.h
+     accessibility/atspi/AccessibilityRootAtspi.h
+ 
++    platform/ScrollAnimationKinetic.h
++    platform/ScrollExtents.h
++
+     platform/android/FlingAndroid.h
++    platform/android/ScrollAnimationKineticAndroid.h
+ 
+     platform/glib/ApplicationGLib.h
+     platform/glib/SelectionData.h
+diff --git a/Source/WebCore/platform/ScrollAnimationKinetic.h b/Source/WebCore/platform/ScrollAnimationKinetic.h
+index 24fae6312166..f87b1d6a1df8 100644
+--- a/Source/WebCore/platform/ScrollAnimationKinetic.h
++++ b/Source/WebCore/platform/ScrollAnimationKinetic.h
+@@ -74,11 +74,14 @@ public:
+ 
+     virtual FloatSize computeVelocity();
+ 
++    // Whether the animation goes on after this event of a new gesture, which would scroll the contents otherwise.
++    virtual bool goesOnDuringGesture(const PlatformWheelEvent&) { return false; }
++
+     MonotonicTime startTime() { return m_startTime; }
+     FloatSize initialVelocity() { return m_initialVelocity; }
+     FloatPoint initialOffset() { return m_initialOffset; }
+ 
+-    FloatSize accumulateVelocityFromPreviousGesture(const MonotonicTime, const FloatPoint&, const FloatSize&);
++    virtual FloatSize accumulateVelocityFromPreviousGesture(const MonotonicTime, const FloatPoint&, const FloatSize&);
+ 
+ protected:
+     void serviceAnimation(MonotonicTime) override;
+diff --git a/Source/WebCore/platform/ScrollingEffectsController.cpp b/Source/WebCore/platform/ScrollingEffectsController.cpp
+index 59703e22b03d..e4a9288a6adf 100644
+--- a/Source/WebCore/platform/ScrollingEffectsController.cpp
++++ b/Source/WebCore/platform/ScrollingEffectsController.cpp
+@@ -338,6 +338,13 @@ float ScrollingEffectsController::adjustedScrollDestination(ScrollEventAxis axis
+ bool ScrollingEffectsController::processWheelEventForKineticScrolling(const PlatformWheelEvent& event)
+ {
+     if (CheckedPtr kineticAnimation = dynamicDowncast<ScrollAnimationKinetic>(m_currentAnimation.get())) {
++        if (kineticAnimation->goesOnDuringGesture(event)) {
++            if (event.phase() == PlatformWheelEventPhase::MayBegin)
++                return false;
++            m_scrollHistory.append(event);
++            return true;
++        }
++
+         m_previousKineticAnimationInfo.startTime = kineticAnimation->startTime();
+         m_previousKineticAnimationInfo.initialOffset = kineticAnimation->initialOffset();
+         m_previousKineticAnimationInfo.initialVelocity = kineticAnimation->initialVelocity();
+diff --git a/Source/WebCore/platform/android/ScrollAnimationKineticAndroid.cpp b/Source/WebCore/platform/android/ScrollAnimationKineticAndroid.cpp
+index 89b55e3fb998..fcac590360bf 100644
+--- a/Source/WebCore/platform/android/ScrollAnimationKineticAndroid.cpp
++++ b/Source/WebCore/platform/android/ScrollAnimationKineticAndroid.cpp
+@@ -26,6 +26,7 @@
+ #include "config.h"
+ #include "ScrollAnimationKineticAndroid.h"
+ 
++#include "GeometryUtilities.h"
+ #include "PlatformWheelEvent.h"
+ #include "ScrollExtents.h"
+ #include <wtf/TZoneMallocInlines.h>
+@@ -34,6 +35,12 @@ namespace WebCore {
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(ScrollAnimationKineticAndroid);
+ 
++// As long as a finger that comes down on a fling may be doing another flick in the same direction, the fling goes on
++// instead of stopping the page in each flick, and the next one adds its speed to it. The limits are those of Chrome.
++static constexpr Seconds maximumRestOnFling = 50_ms;
++static constexpr float minimumVelocityToAdd = 350;
++static constexpr float minimumVelocityOnFling = 150;
++
+ ScrollAnimationKineticAndroid::ScrollAnimationKineticAndroid(ScrollAnimationClient& client)
+     : ScrollAnimationKinetic(client)
+ {
+@@ -58,12 +65,59 @@ FloatSize ScrollAnimationKineticAndroid::computeVelocity()
+     return FlingAndroid::velocityAfterMovements(movements.span(), liftTime);
+ }
+ 
+-bool ScrollAnimationKineticAndroid::startAnimatedScrollWithInitialVelocity(const FloatPoint& initialOffset, const FloatSize& velocity, const FloatSize&, bool mayHScroll, bool mayVScroll)
++bool ScrollAnimationKineticAndroid::goesOnDuringGesture(const PlatformWheelEvent& event)
++{
++    auto lastTime = std::exchange(m_underFingerTime, std::nullopt);
++    if (!isActive() || !event.hasPreciseScrollingDeltas())
++        return false;
++
++    if (event.phase() == PlatformWheelEventPhase::MayBegin) {
++        if (m_initialVelocity.diagonalLength() < minimumVelocityToAdd)
++            return false;
++        m_underFingerTime = event.timestamp();
++        return true;
++    }
++
++    if (!lastTime)
++        return false;
++
++    auto elapsedTime = event.timestamp() - *lastTime;
++    if (elapsedTime > maximumRestOnFling)
++        return false;
++
++    if (event.isEndOfNonMomentumScroll()) {
++        m_addsToNextFling = true;
++        return false;
++    }
++
++    // Wheel deltas have the opposite sign of the scroll.
++    auto movement = -event.delta();
++    float movementAlongFling = dotProduct(movement, m_initialVelocity);
++    bool goesOn = event.phase() == PlatformWheelEventPhase::Began
++        ? movementAlongFling >= 0
++        : event.phase() == PlatformWheelEventPhase::Changed && movementAlongFling > 0 && movement.diagonalLength() >= minimumVelocityOnFling * elapsedTime.value();
++    if (goesOn)
++        m_underFingerTime = event.timestamp();
++    return goesOn;
++}
++
++FloatSize ScrollAnimationKineticAndroid::accumulateVelocityFromPreviousGesture(const MonotonicTime, const FloatPoint&, const FloatSize& previousVelocity)
++{
++    return std::exchange(m_addsToNextFling, false) ? previousVelocity : FloatSize { };
++}
++
++bool ScrollAnimationKineticAndroid::startAnimatedScrollWithInitialVelocity(const FloatPoint& initialOffset, const FloatSize& velocity, const FloatSize& previousVelocity, bool mayHScroll, bool mayVScroll)
+ {
+     stop();
+ 
+     m_initialOffset = initialOffset;
+-    m_initialVelocity = { mayHScroll ? velocity.width() : 0, mayVScroll ? velocity.height() : 0 };
++    auto allowedVelocity = [&](const FloatSize& velocity) -> FloatSize {
++        return { mayHScroll ? velocity.width() : 0, mayVScroll ? velocity.height() : 0 };
++    };
++    m_initialVelocity = allowedVelocity(velocity);
++    auto velocityToAdd = allowedVelocity(previousVelocity);
++    if (m_initialVelocity.diagonalLength() >= minimumVelocityToAdd && dotProduct(m_initialVelocity, velocityToAdd) > 0)
++        m_initialVelocity += velocityToAdd;
+     m_fling = FlingAndroid::create(m_initialVelocity);
+     if (!m_fling)
+         return false;
+@@ -75,6 +129,11 @@ bool ScrollAnimationKineticAndroid::startAnimatedScrollWithInitialVelocity(const
+ 
+ void ScrollAnimationKineticAndroid::serviceAnimation(MonotonicTime currentTime)
+ {
++    if (m_underFingerTime && currentTime - *m_underFingerTime > maximumRestOnFling) {
++        stop();
++        return;
++    }
++
+     auto extents = m_client.scrollExtentsForAnimation(*this);
+     auto offsetAt = [&](Seconds time) {
+         return (m_initialOffset + m_fling->distanceAt(time)).constrainedBetween(extents.minimumScrollOffset(), extents.maximumScrollOffset());
+diff --git a/Source/WebCore/platform/android/ScrollAnimationKineticAndroid.h b/Source/WebCore/platform/android/ScrollAnimationKineticAndroid.h
+index 57d272b63564..de0317eb0eec 100644
+--- a/Source/WebCore/platform/android/ScrollAnimationKineticAndroid.h
++++ b/Source/WebCore/platform/android/ScrollAnimationKineticAndroid.h
+@@ -34,15 +34,20 @@ class ScrollAnimationKineticAndroid final : public ScrollAnimationKinetic {
+     WTF_MAKE_TZONE_ALLOCATED(ScrollAnimationKineticAndroid);
+     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(ScrollAnimationKineticAndroid);
+ public:
+-    explicit ScrollAnimationKineticAndroid(ScrollAnimationClient&);
+-    virtual ~ScrollAnimationKineticAndroid();
++    WEBCORE_EXPORT explicit ScrollAnimationKineticAndroid(ScrollAnimationClient&);
++    WEBCORE_EXPORT virtual ~ScrollAnimationKineticAndroid();
+ 
+ private:
+     bool startAnimatedScrollWithInitialVelocity(const FloatPoint& initialOffset, const FloatSize& velocity, const FloatSize& previousVelocity, bool mayHScroll, bool mayVScroll) final;
+     FloatSize computeVelocity() final;
++    bool goesOnDuringGesture(const PlatformWheelEvent&) final;
++    FloatSize accumulateVelocityFromPreviousGesture(const MonotonicTime, const FloatPoint&, const FloatSize&) final;
+     void serviceAnimation(MonotonicTime) final;
+ 
+     std::optional<FlingAndroid> m_fling;
++    // The last time that a finger that came down on the fling went on with it.
++    std::optional<MonotonicTime> m_underFingerTime;
++    bool m_addsToNextFling { false };
+ };
+ 
+ } // namespace WebCore
+diff --git a/Tools/TestWebKitAPI/PlatformWPE.cmake b/Tools/TestWebKitAPI/PlatformWPE.cmake
+index bfa4d98d5b1b..1c87e42e30e4 100644
+--- a/Tools/TestWebKitAPI/PlatformWPE.cmake
++++ b/Tools/TestWebKitAPI/PlatformWPE.cmake
+@@ -50,6 +50,7 @@ list(APPEND TestWebCore_SOURCES
+     Tests/WebCore/glib/FlingAndroid.cpp
+     Tests/WebCore/glib/GraphicsContextGLCoordinated.cpp
+     Tests/WebCore/glib/RunLoopObserver.cpp
++    Tests/WebCore/glib/ScrollAnimationKineticAndroid.cpp
+     Tests/WebCore/glib/SkiaBackingStore.cpp
+     Tests/WebCore/glib/SkiaCompositingLayerDamage.cpp
+     Tests/WebCore/glib/UserAgentQuirks.cpp
+diff --git a/Tools/TestWebKitAPI/Tests/WebCore/glib/ScrollAnimationKineticAndroid.cpp b/Tools/TestWebKitAPI/Tests/WebCore/glib/ScrollAnimationKineticAndroid.cpp
+new file mode 100644
+index 000000000000..a15310dfae76
+--- /dev/null
++++ b/Tools/TestWebKitAPI/Tests/WebCore/glib/ScrollAnimationKineticAndroid.cpp
+@@ -0,0 +1,161 @@
++/*
++ * Copyright (C) 2026 Igalia S.L.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++
++#include <WebCore/PlatformWheelEvent.h>
++#include <WebCore/ScrollAnimationKineticAndroid.h>
++#include <WebCore/ScrollExtents.h>
++#include <wtf/UniqueRef.h>
++
++namespace TestWebKitAPI {
++
++using namespace WebCore;
++
++class TouchScrollEvent : public PlatformWheelEvent {
++public:
++    TouchScrollEvent(PlatformWheelEventPhase phase, MonotonicTime time, float movement = 0)
++    {
++        m_type = Type::Wheel;
++        m_timestamp = time;
++        m_phase = phase;
++        m_hasPreciseScrollingDeltas = true;
++        m_deltaY = -movement;
++    }
++};
++
++class Fling final : public ScrollAnimationClient {
++public:
++    Fling(float velocity)
++    {
++        start(velocity, { });
++    }
++
++    void start(float velocity, const FloatSize& previousVelocity)
++    {
++        animation().startAnimatedScrollWithInitialVelocity({ }, { 0, velocity }, previousVelocity, true, true);
++    }
++
++    ScrollAnimationKinetic& animation() { return m_animation; }
++    bool isActive() { return animation().isActive(); }
++    float velocity() { return animation().initialVelocity().height(); }
++    MonotonicTime at(Seconds time) { return animation().startTime() + time; }
++    bool goesOnDuring(PlatformWheelEventPhase phase, Seconds time, float movement = 0)
++    {
++        return animation().goesOnDuringGesture(TouchScrollEvent { phase, at(time), movement });
++    }
++    float refresh(Seconds time)
++    {
++        static_cast<ScrollAnimation&>(animation()).serviceAnimation(at(time));
++        return animation().currentOffset().y();
++    }
++
++    // What the fling adds to the one of the gesture that ended.
++    float velocityToAdd()
++    {
++        return animation().accumulateVelocityFromPreviousGesture(animation().startTime(), animation().initialOffset(), animation().initialVelocity()).height();
++    }
++
++private:
++    ScrollExtents scrollExtentsForAnimation(ScrollAnimation&) final { return { { 400, 100000 }, { 400, 800 }, { 400, 800 } }; }
++    FloatSize overscrollAmount(ScrollAnimation&) final { return { }; }
++    FloatPoint scrollOffset(ScrollAnimation&) final { return { }; }
++
++    const UniqueRef<ScrollAnimationKineticAndroid> m_animation { makeUniqueRef<ScrollAnimationKineticAndroid>(*this) };
++};
++
++TEST(ScrollAnimationKineticAndroid, FlingGoesOnUnderTheNextFlick)
++{
++    Fling fling { 3000 };
++    float offset = fling.refresh(16_ms);
++    EXPECT_GT(offset, 0);
++
++    EXPECT_TRUE(fling.goesOnDuring(PlatformWheelEventPhase::MayBegin, 20_ms));
++    EXPECT_TRUE(fling.goesOnDuring(PlatformWheelEventPhase::Began, 40_ms, 20));
++    EXPECT_TRUE(fling.goesOnDuring(PlatformWheelEventPhase::Changed, 56_ms, 30));
++    EXPECT_GT(fling.refresh(66_ms), offset);
++    EXPECT_FALSE(fling.goesOnDuring(PlatformWheelEventPhase::Ended, 70_ms));
++
++    EXPECT_EQ(fling.velocityToAdd(), 3000);
++    // Only once.
++    EXPECT_EQ(fling.velocityToAdd(), 0);
++
++    fling.start(2000, { 0, 3000 });
++    EXPECT_EQ(fling.velocity(), 5000);
++}
++
++TEST(ScrollAnimationKineticAndroid, RestingFingerStopsTheFling)
++{
++    Fling fling { 3000 };
++    EXPECT_TRUE(fling.goesOnDuring(PlatformWheelEventPhase::MayBegin, 20_ms));
++    fling.refresh(66_ms);
++    EXPECT_TRUE(fling.isActive());
++    fling.refresh(82_ms);
++    EXPECT_FALSE(fling.isActive());
++
++    EXPECT_FALSE(fling.goesOnDuring(PlatformWheelEventPhase::Began, 90_ms, 20));
++    EXPECT_FALSE(fling.goesOnDuring(PlatformWheelEventPhase::Ended, 100_ms));
++    EXPECT_EQ(fling.velocityToAdd(), 0);
++}
++
++TEST(ScrollAnimationKineticAndroid, FingerTakesThePageFromTheFling)
++{
++    // In the other direction.
++    Fling reversed { 3000 };
++    EXPECT_TRUE(reversed.goesOnDuring(PlatformWheelEventPhase::MayBegin, 20_ms));
++    EXPECT_FALSE(reversed.goesOnDuring(PlatformWheelEventPhase::Began, 40_ms, -20));
++    EXPECT_FALSE(reversed.goesOnDuring(PlatformWheelEventPhase::Ended, 50_ms));
++    EXPECT_EQ(reversed.velocityToAdd(), 0);
++
++    // Slowly.
++    Fling dragged { 3000 };
++    EXPECT_TRUE(dragged.goesOnDuring(PlatformWheelEventPhase::MayBegin, 20_ms));
++    EXPECT_TRUE(dragged.goesOnDuring(PlatformWheelEventPhase::Began, 40_ms, 10));
++    EXPECT_FALSE(dragged.goesOnDuring(PlatformWheelEventPhase::Changed, 56_ms, 1));
++
++    // From a fling that is already slow.
++    Fling slow { 200 };
++    EXPECT_FALSE(slow.goesOnDuring(PlatformWheelEventPhase::MayBegin, 20_ms));
++}
++
++TEST(ScrollAnimationKineticAndroid, DoesNotAddToSlowOrOppositeFlings)
++{
++    Fling fling { 3000 };
++    fling.start(300, { 0, 3000 });
++    EXPECT_EQ(fling.velocity(), 300);
++    fling.start(-2000, { 0, 3000 });
++    EXPECT_EQ(fling.velocity(), -2000);
++}
++
++TEST(ScrollAnimationKineticAndroid, DoesNotAddInAnAxisThatDoesNotScrollAnyMore)
++{
++    Fling fling { 3000 };
++    fling.animation().startAnimatedScrollWithInitialVelocity({ }, { 100, 2000 }, { 1500, 3000 }, false, true);
++    EXPECT_EQ(fling.animation().initialVelocity(), FloatSize(0, 5000));
++    fling.animation().startAnimatedScrollWithInitialVelocity({ }, { 2000, 100 }, { 1500, 3000 }, true, false);
++    EXPECT_EQ(fling.animation().initialVelocity(), FloatSize(3500, 0));
++}
++
++} // namespace TestWebKitAPI
+-- 
+2.53.0
+
