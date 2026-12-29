@@ -1,4 +1,4 @@
-From c78be5e46e1bd818d7ec7d5eabded2bff58b1e59 Mon Sep 17 00:00:00 2001
+From 5597790271ff324481f8a624e2830d5a3f94ac2c Mon Sep 17 00:00:00 2001
 From: "Alejandro G. Castro" <alex@igalia.com>
 Date: Mon, 28 Dec 2026 12:12:31 +0100
 Subject: [PATCH] [CoordinatedGraphics] Compose each refresh with the scroll
@@ -12,8 +12,11 @@ for example because the scrolling thread was waiting for the main thread to rele
 tree lock, the frame showed the page where it was and the next one moved it twice as far.
 
 During a scroll, make the compositor wait until the layers are moved for the refresh, for
-3 ms at most, in the compositions that show scroll positions and when those of the last
-refresh were already shown.
+3 ms at most, when the positions of the last refresh were already shown. It waits before
+it takes the reasons of the composition, as one for an animation only shows new positions
+when the scrolling thread asked for it too. It knows when the next refresh is due from the
+median of the last three intervals, so one that was missing, or came late, doesn't change
+it.
 
 The compositor gets the scrolling tree from the EventDispatcher, that kept its lock while
 a wheel event was hit tested, which waits for the main thread when it is updating the
@@ -38,56 +41,63 @@ layers. Only take that lock to get the tree, as touch events did.
 (WebKit::EventDispatcher::waitForLayerPositionsOfDisplayRefresh):
 * Source/WebKit/WebProcess/WebPage/EventDispatcher.h:
 ---
- .../page/scrolling/ThreadedScrollingTree.cpp  |  4 ++-
+ .../page/scrolling/ThreadedScrollingTree.cpp  |  8 ++--
  .../page/scrolling/ThreadedScrollingTree.h    |  1 +
- .../coordinated/ScrollingTreeCoordinated.cpp  | 35 +++++++++++++++++++
- .../coordinated/ScrollingTreeCoordinated.h    | 16 +++++++++
- .../ThreadedCompositor.cpp                    |  7 ++++
- .../CoordinatedGraphics/ThreadedCompositor.h  |  2 ++
- .../WebProcess/WebPage/EventDispatcher.cpp    | 28 +++++++++++----
- .../WebProcess/WebPage/EventDispatcher.h      |  6 ++++
- 8 files changed, 91 insertions(+), 8 deletions(-)
+ .../coordinated/ScrollingTreeCoordinated.cpp  | 39 +++++++++++++++++++
+ .../coordinated/ScrollingTreeCoordinated.h    | 17 ++++++++
+ .../ThreadedCompositor.cpp                    |  8 ++++
+ .../CoordinatedGraphics/ThreadedCompositor.h  |  2 +
+ .../WebProcess/WebPage/EventDispatcher.cpp    | 28 +++++++++----
+ .../WebProcess/WebPage/EventDispatcher.h      |  6 +++
+ 8 files changed, 99 insertions(+), 10 deletions(-)
 
 diff --git a/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp b/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp
-index fab152f79817..d2d94cad1d35 100644
+index fab152f79817..98605bdc961c 100644
 --- a/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp
 +++ b/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp
-@@ -569,11 +569,13 @@ void ThreadedScrollingTree::displayDidRefreshOnScrollingThread(MonotonicTime ref
+@@ -564,16 +564,18 @@ void ThreadedScrollingTree::displayDidRefreshOnScrollingThread(MonotonicTime ref
+     Locker locker { m_treeLock };
+     
+     m_lastDisplayDidRefreshTime = MonotonicTime::now();
+-    // The last movement of an animation that ends in this refresh has to be shown too.
+-    bool movesLayers = scrollingThreadMovesLayers();
++    bool wasMovingLayers = scrollingThreadMovesLayers();
      // The refresh gets to this thread with some delay, a different one each time, that isn't to be seen in the scroll.
      serviceScrollAnimations(refreshTime);
  
 -    if (movesLayers || scrollingThreadMovesLayers())
-+    movesLayers = movesLayers || scrollingThreadMovesLayers();
-+    if (movesLayers)
++    // The last movement of an animation that ends in this refresh has to be shown too.
++    bool goesOnMovingLayers = scrollingThreadMovesLayers();
++    if (wasMovingLayers || goesOnMovingLayers)
          m_state = SynchronizationState::Desynchronized;
  
      if (m_state != SynchronizationState::Idle && canUpdateLayersOnScrollingThread())
          applyLayerPositionsInternal();
-+    didHandleDisplayRefresh(refreshTime, movesLayers);
++    didHandleDisplayRefresh(refreshTime, goesOnMovingLayers);
  
      switch (m_state) {
      case SynchronizationState::Idle: {
 diff --git a/Source/WebCore/page/scrolling/ThreadedScrollingTree.h b/Source/WebCore/page/scrolling/ThreadedScrollingTree.h
-index 54d74d78fdd8..fc79c3ff02c0 100644
+index 54d74d78fdd8..b270ec3382c8 100644
 --- a/Source/WebCore/page/scrolling/ThreadedScrollingTree.h
 +++ b/Source/WebCore/page/scrolling/ThreadedScrollingTree.h
 @@ -127,6 +127,7 @@ private:
      // Whether the scrolling thread moves the layers in every display refresh, instead of leaving the refreshes in
      // which the main thread is on time to its rendering update.
      virtual bool scrollingThreadMovesLayers() WTF_REQUIRES_LOCK(m_treeLock) { return false; }
-+    virtual void didHandleDisplayRefresh(MonotonicTime /* refreshTime */, bool /* movedLayers */) { }
++    virtual void didHandleDisplayRefresh(MonotonicTime /* refreshTime */, bool /* nextMovesLayers */) { }
  
      void scheduleDelayedRenderingUpdateDetectionTimer(Seconds) WTF_REQUIRES_LOCK(m_treeLock);
      void delayedRenderingUpdateDetectionTimerFired();
 diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp
-index 0bdf1f5e8f5a..337495440ed6 100644
+index 0bdf1f5e8f5a..9ac544d95c7d 100644
 --- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp
 +++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp
-@@ -131,6 +131,41 @@ bool ScrollingTreeCoordinated::scrollingThreadMovesLayers()
+@@ -131,6 +131,45 @@ bool ScrollingTreeCoordinated::scrollingThreadMovesLayers()
      return canUpdateLayersOnScrollingThread() && (hasNodeWithActiveScrollAnimations() || hasNodeWithActiveUserScroll());
  }
  
-+void ScrollingTreeCoordinated::didHandleDisplayRefresh(MonotonicTime refreshTime, bool movedLayers)
++void ScrollingTreeCoordinated::didHandleDisplayRefresh(MonotonicTime refreshTime, bool nextMovesLayers)
 +{
 +    // After that long without refreshes, the display was at rest.
 +    static constexpr Seconds maximumRefreshInterval = 100_ms;
@@ -95,10 +105,14 @@ index 0bdf1f5e8f5a..337495440ed6 100644
 +    Locker locker { m_refreshLock };
 +    auto interval = refreshTime - std::exchange(m_refreshTime, refreshTime);
 +    if (interval <= 0_s || interval > maximumRefreshInterval)
-+        interval = frameDuration();
-+    // The shortest of the last two, as a refresh can be missing.
-+    m_refreshInterval = std::min(interval, std::exchange(m_timeSincePreviousRefresh, interval));
-+    m_refreshMovedLayers = movedLayers;
++        m_lastRefreshIntervals.fill(frameDuration());
++    else
++        m_lastRefreshIntervals = { m_lastRefreshIntervals[1], m_lastRefreshIntervals[2], interval };
++    // The median, as a refresh can be missing, or come late.
++    auto intervals = m_lastRefreshIntervals;
++    std::ranges::sort(intervals);
++    m_refreshInterval = intervals[1];
++    m_nextRefreshMovesLayers = nextMovesLayers;
 +    m_refreshCondition.notifyAll();
 +}
 +
@@ -107,7 +121,7 @@ index 0bdf1f5e8f5a..337495440ed6 100644
 +    static constexpr Seconds maximumWait = 3_ms;
 +
 +    Locker locker { m_refreshLock };
-+    if (m_refreshMovedLayers && m_refreshTime == m_composedRefreshTime) {
++    if (m_nextRefreshMovesLayers && m_refreshTime == m_composedRefreshTime) {
 +        // Only wait for a refresh that can come in time. When the last one handled is old, the scroll is over.
 +        auto now = MonotonicTime::now();
 +        auto elapsed = now - m_refreshTime;
@@ -126,37 +140,38 @@ index 0bdf1f5e8f5a..337495440ed6 100644
  
  static void collectDescendantLayersAtPoint(Vector<LayerAndPoint, 16>& layersAtPoint, const Ref<CoordinatedPlatformLayer>& parent, const FloatPoint& point, NOESCAPE const std::function<bool(const Ref<CoordinatedPlatformLayer>&, const FloatPoint&)>& transformedPointFunction)
 diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.h b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.h
-index acb291faa425..1403f54f5d9f 100644
+index acb291faa425..6168577de2b0 100644
 --- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.h
 +++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.h
-@@ -30,6 +30,7 @@
+@@ -30,6 +30,8 @@
  #if ENABLE(ASYNC_SCROLLING) && USE(COORDINATED_GRAPHICS)
  
  #include "ThreadedScrollingTree.h"
++#include <array>
 +#include <wtf/Condition.h>
  
  namespace WebCore {
  
-@@ -43,6 +44,10 @@ public:
+@@ -43,6 +45,10 @@ public:
      // The scrolling thread no longer updates the layers once this returns.
      void disallowLayerPositionUpdates();
  
-+    // Called by the compositor before the compositions that show new scroll positions. During a scroll, they start at
-+    // about the same time as the scrolling thread moves the layers for the same display refresh.
++    // Called by the compositor before each composition. During a scroll, they start at about the same time as the
++    // scrolling thread moves the layers for the same display refresh.
 +    WEBCORE_EXPORT void waitForLayerPositionsOfDisplayRefresh();
 +
  private:
      explicit ScrollingTreeCoordinated(AsyncScrollingCoordinator&);
  
-@@ -53,6 +58,7 @@ private:
+@@ -53,6 +59,7 @@ private:
      void applyLayerPositionsInternal() final;
      void didCompleteRenderingUpdate() final;
      bool scrollingThreadMovesLayers() final WTF_REQUIRES_LOCK(m_treeLock);
-+    void didHandleDisplayRefresh(MonotonicTime, bool movedLayers) final;
++    void didHandleDisplayRefresh(MonotonicTime, bool nextMovesLayers) final;
  
  #if HAVE(DISPLAY_LINK)
      // ScrollingTree
-@@ -94,6 +100,16 @@ private:
+@@ -94,6 +101,16 @@ private:
  #endif
  
      bool m_canApplyLayerPositions WTF_GUARDED_BY_LOCK(m_treeLock) { true };
@@ -165,16 +180,16 @@ index acb291faa425..1403f54f5d9f 100644
 +    Condition m_refreshCondition;
 +    // The last display refresh handled in the scrolling thread.
 +    MonotonicTime m_refreshTime WTF_GUARDED_BY_LOCK(m_refreshLock);
-+    Seconds m_timeSincePreviousRefresh WTF_GUARDED_BY_LOCK(m_refreshLock) { Seconds::infinity() };
++    std::array<Seconds, 3> m_lastRefreshIntervals WTF_GUARDED_BY_LOCK(m_refreshLock);
 +    Seconds m_refreshInterval WTF_GUARDED_BY_LOCK(m_refreshLock) { 1_s / 60. };
-+    bool m_refreshMovedLayers WTF_GUARDED_BY_LOCK(m_refreshLock) { false };
++    bool m_nextRefreshMovesLayers WTF_GUARDED_BY_LOCK(m_refreshLock) { false };
 +    // The last one whose positions were composed.
 +    MonotonicTime m_composedRefreshTime WTF_GUARDED_BY_LOCK(m_refreshLock);
  };
  
  } // namespace WebCore
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
-index 5de1e6fc3fcf..78c335e1a596 100644
+index 5de1e6fc3fcf..e0346b461e3a 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
 @@ -29,6 +29,7 @@
@@ -193,18 +208,19 @@ index 5de1e6fc3fcf..78c335e1a596 100644
      , m_layerTreeHost(&layerTreeHost)
      , m_surface(AcceleratedSurface::create(webPage, [this] { frameComplete(); }, AcceleratedSurface::RenderingPurpose::Composited))
      , m_sceneState(&sceneState)
-@@ -552,6 +554,11 @@ void ThreadedCompositor::renderLayerTree()
-             m_layerTreeHost->willRenderFrame();
-     });
+@@ -470,6 +472,12 @@ void ThreadedCompositor::renderLayerTree()
+     if (m_suspendedCount > 0)
+         return;
  
 +#if ENABLE(ASYNC_SCROLLING) && ENABLE(SCROLLING_THREAD)
-+    // The other compositions show the scroll positions of the previous one.
-+    if (reasons.containsAny({ CompositionReason::RenderingUpdate, CompositionReason::AsyncScrolling }))
-+        protect(WebProcess::singleton().eventDispatcher())->waitForLayerPositionsOfDisplayRefresh(m_pageID);
++    // Before taking the reasons: the scrolling thread adds its own when it moves the layers, and without it a
++    // composition, like the one of an animation, shows the scroll positions of the previous one.
++    protect(WebProcess::singleton().eventDispatcher())->waitForLayerPositionsOfDisplayRefresh(m_pageID);
 +#endif
-     flushCompositingState();
- 
-     WTFBeginSignpost(this, PaintToGLContext);
++
+     OptionSet<CompositionReason> reasons;
+     std::optional<uint64_t> renderingUpdateID;
+     {
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h
 index d2fffc1e252d..93c0fcccbab5 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h

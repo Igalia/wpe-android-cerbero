@@ -1,4 +1,4 @@
-From a0f501e79ba4b0cc78b40b1fe13286c7f9a501d9 Mon Sep 17 00:00:00 2001
+From 455f74025a00725cac31fc10870e8ae90359639d Mon Sep 17 00:00:00 2001
 From: "Alejandro G. Castro" <alex@igalia.com>
 Date: Mon, 28 Dec 2026 11:08:19 +0100
 Subject: [PATCH] [CoordinatedGraphics] Let the scrolling thread move the page
@@ -23,6 +23,10 @@ What scripts move in scroll events is composited with a later position than the 
 saw, instead of delaying the page until it is ready. This is already so when the main
 thread is late, and it is how Chrome scrolls.
 
+A node that can not scroll in the direction of a drag got its first event, and never its
+end, when the drag goes on in the scroller around it. So don't take it for a scroll of
+that node, which would keep the scrolling thread moving the layers for good.
+
 * Source/WebCore/page/scrolling/ScrollingTree.cpp:
 (WebCore::ScrollingTree::hasNodeWithActiveUserScroll):
 * Source/WebCore/page/scrolling/ScrollingTree.h:
@@ -34,6 +38,8 @@ thread is late, and it is how Chrome scrolls.
 * Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp:
 (WebCore::ScrollingTreeCoordinated::scrollingThreadMovesLayers):
 * Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.h:
+* Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp:
+(WebCore::ScrollingTreeScrollingNodeDelegateCoordinated::handleWheelEvent):
 ---
  Source/WebCore/page/scrolling/ScrollingTree.cpp     |  6 ++++++
  Source/WebCore/page/scrolling/ScrollingTree.h       |  1 +
@@ -41,7 +47,8 @@ thread is late, and it is how Chrome scrolls.
  .../WebCore/page/scrolling/ThreadedScrollingTree.h  |  6 +++++-
  .../coordinated/ScrollingTreeCoordinated.cpp        |  7 +++++++
  .../coordinated/ScrollingTreeCoordinated.h          |  1 +
- 6 files changed, 33 insertions(+), 1 deletion(-)
+ ...crollingTreeScrollingNodeDelegateCoordinated.cpp |  4 ++++
+ 7 files changed, 37 insertions(+), 1 deletion(-)
 
 diff --git a/Source/WebCore/page/scrolling/ScrollingTree.cpp b/Source/WebCore/page/scrolling/ScrollingTree.cpp
 index 00e0a8a5f08d..f0233df7a72e 100644
@@ -159,6 +166,21 @@ index 21c9a91acd37..acb291faa425 100644
  
  #if HAVE(DISPLAY_LINK)
      // ScrollingTree
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
+index d47ebc82f7f8..184acc72e65e 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
+@@ -92,6 +92,10 @@ bool ScrollingTreeScrollingNodeDelegateCoordinated::handleWheelEvent(const Platf
+     auto previousPosition = currentScrollPosition();
+     bool handled = m_scrollController.handleWheelEvent(wheelEvent.copyWithDeltaAndVelocity(-delta, wheelEvent.scrollingVelocity()));
+     m_scrollRemainder = roundingRemainder(delta, currentScrollPosition() - previousPosition);
++
++    // The gesture goes on in the scroller around this one, which gets its end instead.
++    if (!handled && wheelEvent.phase() == PlatformWheelEventPhase::Began)
++        updateUserScrollInProgressForEvent({ });
+     return handled;
+ }
+ 
 -- 
 2.53.0
 

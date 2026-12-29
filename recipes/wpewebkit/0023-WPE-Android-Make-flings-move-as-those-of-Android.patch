@@ -1,4 +1,4 @@
-From 7ee2b618097aa9ca2ba0f8c352ea3ae41868a717 Mon Sep 17 00:00:00 2001
+From ebc2b8ed2b77ecbfc6d929a6280f49ada14fa241 Mon Sep 17 00:00:00 2001
 From: "Alejandro G. Castro" <alex@igalia.com>
 Date: Mon, 28 Dec 2026 11:08:37 +0100
 Subject: [PATCH] [WPE][Android] Make flings move as those of Android
@@ -67,7 +67,7 @@ Test: Tools/TestWebKitAPI/Tests/WebCore/glib/FlingAndroid.cpp
  create mode 100644 Tools/TestWebKitAPI/Tests/WebCore/glib/FlingAndroid.cpp
 
 diff --git a/Source/WebCore/PlatformWPE.cmake b/Source/WebCore/PlatformWPE.cmake
-index e93453006a31..1c9719d48c97 100644
+index 01f64a32dc2e..203421041dce 100644
 --- a/Source/WebCore/PlatformWPE.cmake
 +++ b/Source/WebCore/PlatformWPE.cmake
 @@ -29,6 +29,7 @@ list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
@@ -78,9 +78,9 @@ index e93453006a31..1c9719d48c97 100644
      "${WEBCORE_DIR}/platform/graphics/android"
      "${WEBCORE_DIR}/platform/graphics/egl"
      "${WEBCORE_DIR}/platform/graphics/epoxy"
-@@ -53,6 +54,8 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
-     accessibility/atspi/AccessibilityObjectAtspi.h
-     accessibility/atspi/AccessibilityRootAtspi.h
+@@ -56,6 +57,8 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
+     platform/ScrollAnimationKinetic.h
+     platform/ScrollExtents.h
  
 +    platform/android/FlingAndroid.h
 +
@@ -101,7 +101,7 @@ index 66491ade1c15..e987161ea30d 100644
  
  platform/unix/LoggingUnix.cpp
 diff --git a/Source/WebCore/platform/ScrollAnimationKinetic.cpp b/Source/WebCore/platform/ScrollAnimationKinetic.cpp
-index 56b1ab4c6719..5c6673b80e34 100644
+index cf03a8dd5845..8f4177deee3b 100644
 --- a/Source/WebCore/platform/ScrollAnimationKinetic.cpp
 +++ b/Source/WebCore/platform/ScrollAnimationKinetic.cpp
 @@ -29,6 +29,9 @@
@@ -114,7 +114,7 @@ index 56b1ab4c6719..5c6673b80e34 100644
  #include <wtf/TZoneMallocInlines.h>
  #include <wtf/text/TextStream.h>
  
-@@ -120,6 +123,15 @@ ScrollAnimationKinetic::ScrollAnimationKinetic(ScrollAnimationClient& client)
+@@ -118,6 +121,15 @@ ScrollAnimationKinetic::ScrollAnimationKinetic(ScrollAnimationClient& client)
  
  ScrollAnimationKinetic::~ScrollAnimationKinetic() = default;
  
@@ -556,7 +556,7 @@ index 000000000000..57d272b63564
 +
 +} // namespace WebCore
 diff --git a/Tools/TestWebKitAPI/PlatformWPE.cmake b/Tools/TestWebKitAPI/PlatformWPE.cmake
-index 7e1df804b934..bfa4d98d5b1b 100644
+index fdf5adac662e..bb4e26af34e9 100644
 --- a/Tools/TestWebKitAPI/PlatformWPE.cmake
 +++ b/Tools/TestWebKitAPI/PlatformWPE.cmake
 @@ -47,6 +47,7 @@ list(APPEND TestWebCore_SOURCES
@@ -566,7 +566,7 @@ index 7e1df804b934..bfa4d98d5b1b 100644
 +    Tests/WebCore/glib/FlingAndroid.cpp
      Tests/WebCore/glib/GraphicsContextGLCoordinated.cpp
      Tests/WebCore/glib/RunLoopObserver.cpp
-     Tests/WebCore/glib/SkiaBackingStore.cpp
+     Tests/WebCore/glib/ScrollAnimationKinetic.cpp
 diff --git a/Tools/TestWebKitAPI/Tests/WebCore/glib/FlingAndroid.cpp b/Tools/TestWebKitAPI/Tests/WebCore/glib/FlingAndroid.cpp
 new file mode 100644
 index 000000000000..75df24c3f619

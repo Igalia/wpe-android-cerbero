@@ -1,4 +1,4 @@
-From feefcd3b2856f3372c7558700d133b66cdedb45d Mon Sep 17 00:00:00 2001
+From 29d0ff8a77cbe351aab4312805cbee9064c9ba00 Mon Sep 17 00:00:00 2001
 From: "Alejandro G. Castro" <alex@igalia.com>
 Date: Mon, 28 Dec 2026 14:30:42 +0100
 Subject: [PATCH] [CoordinatedGraphics] Tell the end of a scroll that goes to a
@@ -129,10 +129,10 @@ index 7e5e9c2804c2..8e726c9d0201 100644
  webkit.org/b/330505 [ Debug ] imported/w3c/web-platform-tests/hr-time/idlharness.any.serviceworker.html [ Failure Pass ]
  
 diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
-index d47ebc82f7f8..6f25e9863783 100644
+index 184acc72e65e..9f04a1a1137f 100644
 --- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
 +++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
-@@ -95,6 +95,14 @@ bool ScrollingTreeScrollingNodeDelegateCoordinated::handleWheelEvent(const Platf
+@@ -99,6 +99,14 @@ bool ScrollingTreeScrollingNodeDelegateCoordinated::handleWheelEvent(const Platf
      return handled;
  }
  

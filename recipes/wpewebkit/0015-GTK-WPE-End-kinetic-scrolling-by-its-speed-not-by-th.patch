@@ -1,4 +1,4 @@
-From 2800840a9956c062ce8455b80b3a07f5d0b07b0e Mon Sep 17 00:00:00 2001
+From f073988189b649ae9bc5f42c944d8be61464927c Mon Sep 17 00:00:00 2001
 From: "Alejandro G. Castro" <alex@igalia.com>
 Date: Sun, 27 Dec 2026 23:42:21 +0100
 Subject: [PATCH] [GTK][WPE] End kinetic scrolling by its speed, not by the
@@ -11,14 +11,44 @@ serviced. That is 60 pixels per second at 60 Hz, but 120 at 120 Hz, so the same
 fling ended sooner, and more abruptly, in a faster display. End it below 60 pixels
 per second, and as soon as it reaches the edge.
 
+The last movement of an animation was thrown away, as its data was gone when the
+offset was read from it. It has to be shown now, as it can be the one to the edge.
+The rounding of that last offset had no effect because of that, so remove it.
+
+Tests: Tools/TestWebKitAPI/Tests/WebCore/glib/ScrollAnimationKinetic.cpp
+
+* Source/WebCore/PlatformWPE.cmake:
 * Source/WebCore/platform/ScrollAnimationKinetic.cpp:
 (WebCore::ScrollAnimationKinetic::PerAxisData::animateScroll):
+(WebCore::ScrollAnimationKinetic::serviceAnimation):
+* Tools/TestWebKitAPI/PlatformWPE.cmake:
+* Tools/TestWebKitAPI/Tests/WebCore/glib/ScrollAnimationKinetic.cpp: Added.
+(TestWebKitAPI::TEST(ScrollAnimationKinetic, GetsToTheEdge)):
+(TestWebKitAPI::TEST(ScrollAnimationKinetic, EndsAtTheSamePlaceAtAnyRefreshRate)):
 ---
- Source/WebCore/platform/ScrollAnimationKinetic.cpp | 6 ++++--
- 1 file changed, 4 insertions(+), 2 deletions(-)
+ Source/WebCore/PlatformWPE.cmake              |  3 +
+ .../platform/ScrollAnimationKinetic.cpp       | 21 +++---
+ Tools/TestWebKitAPI/PlatformWPE.cmake         |  1 +
+ .../WebCore/glib/ScrollAnimationKinetic.cpp   | 75 +++++++++++++++++++
+ 4 files changed, 91 insertions(+), 9 deletions(-)
+ create mode 100644 Tools/TestWebKitAPI/Tests/WebCore/glib/ScrollAnimationKinetic.cpp
 
+diff --git a/Source/WebCore/PlatformWPE.cmake b/Source/WebCore/PlatformWPE.cmake
+index e93453006a31..01f64a32dc2e 100644
+--- a/Source/WebCore/PlatformWPE.cmake
++++ b/Source/WebCore/PlatformWPE.cmake
+@@ -53,6 +53,9 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
+     accessibility/atspi/AccessibilityObjectAtspi.h
+     accessibility/atspi/AccessibilityRootAtspi.h
+ 
++    platform/ScrollAnimationKinetic.h
++    platform/ScrollExtents.h
++
+     platform/glib/ApplicationGLib.h
+     platform/glib/SelectionData.h
+     platform/glib/SystemSettings.h
 diff --git a/Source/WebCore/platform/ScrollAnimationKinetic.cpp b/Source/WebCore/platform/ScrollAnimationKinetic.cpp
-index dd2f05888526..56b1ab4c6719 100644
+index dd2f05888526..cf03a8dd5845 100644
 --- a/Source/WebCore/platform/ScrollAnimationKinetic.cpp
 +++ b/Source/WebCore/platform/ScrollAnimationKinetic.cpp
 @@ -70,6 +70,8 @@ static constexpr double velocityAccumulationFloor = 0.33;
@@ -38,16 +68,136 @@ index dd2f05888526..56b1ab4c6719 100644
      auto lastTime = m_elapsedTime;
      m_elapsedTime = elapsedTime;
  
-@@ -103,7 +104,8 @@ bool ScrollAnimationKinetic::PerAxisData::animateScroll(Seconds elapsedTime)
+@@ -103,10 +104,9 @@ bool ScrollAnimationKinetic::PerAxisData::animateScroll(Seconds elapsedTime)
          m_offset = m_upper;
      }
  
 -    if (std::abs(m_velocity) < 1 || (lastTime > 0_s && std::abs(m_offset - lastOffset) < 1)) {
+-        m_offset = round(m_offset);
 +    bool isAtEdge = m_offset == m_lower || m_offset == m_upper;
-+    if (std::abs(m_velocity) < 1 || (lastTime > 0_s && (isAtEdge || std::abs(m_velocity) < minimumVelocity))) {
-         m_offset = round(m_offset);
++    if (std::abs(m_velocity) < 1 || (lastTime > 0_s && (isAtEdge || std::abs(m_velocity) < minimumVelocity)))
          m_velocity = 0;
-     }
+-    }
+ 
+     return m_velocity;
+ }
+@@ -212,15 +212,18 @@ void ScrollAnimationKinetic::serviceAnimation(MonotonicTime currentTime)
+ {
+     auto elapsedTime = timeSinceStart(currentTime);
+ 
+-    if (m_horizontalData && !m_horizontalData.value().animateScroll(elapsedTime))
+-        m_horizontalData = std::nullopt;
+-
+-    if (m_verticalData && !m_verticalData.value().animateScroll(elapsedTime))
+-        m_verticalData = std::nullopt;
++    bool goesOnHorizontally = m_horizontalData && m_horizontalData.value().animateScroll(elapsedTime);
++    bool goesOnVertically = m_verticalData && m_verticalData.value().animateScroll(elapsedTime);
+ 
+     double x = m_horizontalData ? m_horizontalData.value().offset() : m_currentOffset.x();
+     double y = m_verticalData ? m_verticalData.value().offset() : m_currentOffset.y();
+     m_currentOffset = FloatPoint(x, y);
++
++    if (!goesOnHorizontally)
++        m_horizontalData = std::nullopt;
++    if (!goesOnVertically)
++        m_verticalData = std::nullopt;
++
+     m_client.scrollAnimationDidUpdate(*this, m_currentOffset);
+ 
+     if (!m_horizontalData && !m_verticalData)
+diff --git a/Tools/TestWebKitAPI/PlatformWPE.cmake b/Tools/TestWebKitAPI/PlatformWPE.cmake
+index 7e1df804b934..fdf5adac662e 100644
+--- a/Tools/TestWebKitAPI/PlatformWPE.cmake
++++ b/Tools/TestWebKitAPI/PlatformWPE.cmake
+@@ -49,6 +49,7 @@ list(APPEND TestWebCore_SOURCES
+     Tests/WebCore/glib/Damage.cpp
+     Tests/WebCore/glib/GraphicsContextGLCoordinated.cpp
+     Tests/WebCore/glib/RunLoopObserver.cpp
++    Tests/WebCore/glib/ScrollAnimationKinetic.cpp
+     Tests/WebCore/glib/SkiaBackingStore.cpp
+     Tests/WebCore/glib/SkiaCompositingLayerDamage.cpp
+     Tests/WebCore/glib/UserAgentQuirks.cpp
+diff --git a/Tools/TestWebKitAPI/Tests/WebCore/glib/ScrollAnimationKinetic.cpp b/Tools/TestWebKitAPI/Tests/WebCore/glib/ScrollAnimationKinetic.cpp
+new file mode 100644
+index 000000000000..2a648fa7e720
+--- /dev/null
++++ b/Tools/TestWebKitAPI/Tests/WebCore/glib/ScrollAnimationKinetic.cpp
+@@ -0,0 +1,75 @@
++/*
++ * Copyright (C) 2026 Igalia S.L.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++
++#include <WebCore/ScrollAnimationKinetic.h>
++#include <WebCore/ScrollExtents.h>
++#include <wtf/UniqueRef.h>
++
++namespace TestWebKitAPI {
++
++using namespace WebCore;
++
++static constexpr float maximumOffset = 10000;
++
++class KineticScroll final : public ScrollAnimationClient {
++public:
++    // Where the scroll ends when it is serviced at that interval.
++    float run(float velocity, Seconds interval)
++    {
++        m_animation->startAnimatedScrollWithInitialVelocity({ }, { 0, velocity }, { }, false, true);
++        ScrollAnimation& animation = m_animation.get();
++        for (auto time = 0_s; animation.isActive() && time < 10_s; time += interval)
++            animation.serviceAnimation(animation.startTime() + time);
++        EXPECT_FALSE(animation.isActive());
++        EXPECT_EQ(m_lastOffset, animation.currentOffset());
++        return m_lastOffset.y();
++    }
++
++private:
++    void scrollAnimationDidUpdate(ScrollAnimation&, const FloatPoint& offset) final { m_lastOffset = offset; }
++    ScrollExtents scrollExtentsForAnimation(ScrollAnimation&) final { return { { 400, maximumOffset + 800 }, { 400, 800 }, { 400, 800 } }; }
++    FloatSize overscrollAmount(ScrollAnimation&) final { return { }; }
++    FloatPoint scrollOffset(ScrollAnimation&) final { return { }; }
++
++    const UniqueRef<ScrollAnimationKinetic> m_animation { makeUniqueRef<ScrollAnimationKinetic>(*this) };
++    FloatPoint m_lastOffset;
++};
++
++TEST(ScrollAnimationKinetic, GetsToTheEdge)
++{
++    EXPECT_EQ(KineticScroll { }.run(60000, 1_s / 60.), maximumOffset);
++    EXPECT_EQ(KineticScroll { }.run(60000, 1_s / 120.), maximumOffset);
++}
++
++TEST(ScrollAnimationKinetic, EndsAtTheSamePlaceAtAnyRefreshRate)
++{
++    float offset = KineticScroll { }.run(2000, 1_s / 60.);
++    EXPECT_GT(offset, 400);
++    EXPECT_NEAR(offset, KineticScroll { }.run(2000, 1_s / 120.), 1);
++}
++
++} // namespace TestWebKitAPI
 -- 
 2.53.0
 
