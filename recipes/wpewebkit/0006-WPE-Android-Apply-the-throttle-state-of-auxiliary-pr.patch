@@ -1,4 +1,4 @@
-From 5f964e3e265afc768dea9600f9b5e199c7cb96eb Mon Sep 17 00:00:00 2001
+From 666afe76148ee8a958fac4386df1f660d1231c45 Mon Sep 17 00:00:00 2001
 From: "Juan J. Sanchez" <jjsanchez@igalia.com>
 Date: Fri, 20 Nov 2026 12:39:02 +0100
 Subject: [PATCH] [WPE][Android] Apply the throttle state of auxiliary
@@ -6,44 +6,44 @@ Subject: [PATCH] [WPE][Android] Apply the throttle state of auxiliary
 
 Reviewed by NOBODY (OOPS!).
 
-Before this change, the process throttler followed what each auxiliary process
-was doing, such as showing a page, playing sound or loading, but only
-RunningBoard acted on the state it chose. On WPE the throttlers of the web and
-network processes were never connected and stayed in the foreground state: the
-processes of hidden pages ran at the priority of the app, and were never asked
-to free memory before going idle.
+Before this change, only with RunningBoard did the process throttler follow what
+each auxiliary process was doing, such as showing a page, playing sound or
+loading, and act on the state it chose. On WPE the throttlers of auxiliary
+processes were never connected and stayed in the foreground state: the processes
+of hidden pages ran at the priority of the app, and were never asked to free
+memory before going idle.
 
-This change makes USE(PROCESS_ASSERTIONS) cover WPE on Android as well as
-RunningBoard. On Android an assertion on an auxiliary process now holds a
+This change adds USE(PROCESS_ASSERTIONS), which covers WPE on Android as well as
+RunningBoard. With it, an assertion on an auxiliary process on Android holds a
 priority through the default process manager, idle web processes take near
-suspended assertions as with RunningBoard, and the throttlers of the web and
-network processes are connected to their process when that manager ranks
-processes. With a manager that does not, the throttlers stay unconnected, as
-before. Nothing changes with RunningBoard.
+suspended assertions as with RunningBoard, and the throttlers of auxiliary
+processes are connected to their process when that manager ranks processes. With a
+manager that does not, the throttlers stay unconnected, as before. Nothing changes
+with RunningBoard.
 
-Unlike RunningBoard, Android does not freeze the processes of an app apart from
-the app itself, so a suspended process there keeps running.
+Unlike RunningBoard, a process manager only ranks processes and must not suspend
+or freeze them on its own, so on Android a suspended process keeps running.
 HAVE(RUNNING_SUSPENDED_PROCESSES) says so. Where it is set, the network process
 is not told when a web process is suspended, as it is with RunningBoard, so it
 keeps serving the IndexedDB transactions of that process, and the network
-process itself is never suspended, as on macOS, so storage keeps working.
+process itself is never suspended, as on macOS, so storage keeps working. The
+code that wakes a suspended process so that it reads its messages stays with
+RunningBoard only, as on Android the process reads them anyway.
 
-No new tests (OOPS!).
+No new tests: this only changes WPE on Android, where the layout and API tests do
+not run.
 
 * Source/WTF/wtf/PlatformHave.h:
 * Source/WTF/wtf/PlatformUse.h:
-* Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp:
-(WebKit::NetworkConnectionToWebProcess::NetworkConnectionToWebProcess):
 * Source/WebKit/UIProcess/AuxiliaryProcessProxy.cpp:
 (WebKit::AuxiliaryProcessProxy::didFinishLaunching):
-(WebKit::AuxiliaryProcessProxy::outgoingMessageQueueIsGrowingLarge):
-(WebKit::AuxiliaryProcessProxy::wakeUpTemporarilyForIPC):
 * Source/WebKit/UIProcess/AuxiliaryProcessProxy.h:
+(WebKit::AuxiliaryProcessProxy::managedProcessID const):
+* Source/WebKit/UIProcess/Launcher/ProcessLauncher.h:
+(WebKit::ProcessLauncher::managedProcessID const):
 * Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp:
 (WebKit::NetworkProcessProxy::NetworkProcessProxy):
-(WebKit::NetworkProcessProxy::wakeUpWebProcessForIPC):
 * Source/WebKit/UIProcess/Network/NetworkProcessProxy.h:
-* Source/WebKit/UIProcess/Network/NetworkProcessProxy.messages.in:
 * Source/WebKit/UIProcess/ProcessAssertion.cpp:
 (WebKit::ProcessAssertion::create):
 (WebKit::ProcessAndUIAssertion::create):
@@ -52,12 +52,10 @@ No new tests (OOPS!).
 (WebKit::ProcessAssertion::~ProcessAssertion):
 (WebKit::ProcessAssertion::acquireSync):
 (WebKit::ProcessAssertion::acquireAsync):
-(WebKit::ProcessAssertion::remainingRunTimeInSeconds):
 * Source/WebKit/UIProcess/ProcessAssertion.h:
-(WebKit::ProcessAssertion::setIsOnAuxiliaryProcess):
+(WebKit::ProcessAssertion::setManagedProcessID):
 * Source/WebKit/UIProcess/ProcessThrottler.cpp:
 (WebKit::ProcessThrottler::ProcessThrottler):
-(WebKit::ProcessThrottler::appliesThrottleStates):
 (WebKit::ProcessThrottler::setThrottleState):
 * Source/WebKit/UIProcess/ProcessThrottler.h:
 * Source/WebKit/UIProcess/ProvisionalPageProxy.cpp:
@@ -65,11 +63,11 @@ No new tests (OOPS!).
 * Source/WebKit/UIProcess/ProvisionalPageProxy.h:
 * Source/WebKit/UIProcess/SuspendedPageProxy.cpp:
 (WebKit::SuspendedPageProxy::SuspendedPageProxy):
+(WebKit::SuspendedPageProxy::~SuspendedPageProxy):
 (WebKit::SuspendedPageProxy::didProcessRequestToSuspend):
 * Source/WebKit/UIProcess/SuspendedPageProxy.h:
 * Source/WebKit/UIProcess/WebPageProxy.cpp:
 (WebKit::WebPageProxy::updateThrottleState):
-(WebKit::WebPageProxy::waitForDidUpdateActivityState):
 (WebKit::WebPageProxy::runJavaScriptInFrameInScriptWorld):
 * Source/WebKit/UIProcess/WebProcessProxy.cpp:
 (WebKit::WebProcessProxy::shouldTakeNearSuspendedAssertion const):
@@ -77,50 +75,50 @@ No new tests (OOPS!).
 * Source/WebKit/UIProcess/WebProcessProxy.h:
 ---
  Source/WTF/wtf/PlatformHave.h                 |  6 ++
- Source/WTF/wtf/PlatformUse.h                  |  6 ++
- .../NetworkConnectionToWebProcess.cpp         |  2 +-
- .../UIProcess/AuxiliaryProcessProxy.cpp       | 13 ++-
- .../WebKit/UIProcess/AuxiliaryProcessProxy.h  |  2 +-
- .../UIProcess/Network/NetworkProcessProxy.cpp |  4 +-
- .../UIProcess/Network/NetworkProcessProxy.h   |  6 +-
- .../Network/NetworkProcessProxy.messages.in   |  2 +-
- Source/WebKit/UIProcess/ProcessAssertion.cpp  | 89 ++++++++++++++++++-
- Source/WebKit/UIProcess/ProcessAssertion.h    | 21 +++++
- Source/WebKit/UIProcess/ProcessThrottler.cpp  | 15 +++-
- Source/WebKit/UIProcess/ProcessThrottler.h    | 10 +--
+ Source/WTF/wtf/PlatformUse.h                  |  7 ++
+ .../UIProcess/AuxiliaryProcessProxy.cpp       |  3 +-
+ .../WebKit/UIProcess/AuxiliaryProcessProxy.h  |  4 +
+ .../UIProcess/Launcher/ProcessLauncher.h      |  3 +
+ .../UIProcess/Network/NetworkProcessProxy.cpp |  2 +-
+ .../UIProcess/Network/NetworkProcessProxy.h   |  4 +-
+ Source/WebKit/UIProcess/ProcessAssertion.cpp  | 84 ++++++++++++++++++-
+ Source/WebKit/UIProcess/ProcessAssertion.h    | 27 ++++++
+ Source/WebKit/UIProcess/ProcessThrottler.cpp  |  6 +-
+ Source/WebKit/UIProcess/ProcessThrottler.h    |  6 +-
  .../WebKit/UIProcess/ProvisionalPageProxy.cpp |  2 +-
  .../WebKit/UIProcess/ProvisionalPageProxy.h   |  2 +-
  .../WebKit/UIProcess/SuspendedPageProxy.cpp   |  6 +-
  Source/WebKit/UIProcess/SuspendedPageProxy.h  |  2 +-
- Source/WebKit/UIProcess/WebPageProxy.cpp      | 10 ++-
+ Source/WebKit/UIProcess/WebPageProxy.cpp      |  6 +-
  Source/WebKit/UIProcess/WebProcessProxy.cpp   |  5 +-
  Source/WebKit/UIProcess/WebProcessProxy.h     |  2 +
- 19 files changed, 174 insertions(+), 31 deletions(-)
+ 18 files changed, 154 insertions(+), 23 deletions(-)
 
 diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
-index 5806a4184558..904df50d2092 100644
+index a2176e88e4b..aa38507e7d8 100644
 --- a/Source/WTF/wtf/PlatformHave.h
 +++ b/Source/WTF/wtf/PlatformHave.h
-@@ -2157,3 +2157,9 @@
+@@ -2153,3 +2153,9 @@
      || (PLATFORM(VISION) && __VISION_OS_VERSION_MIN_REQUIRED >= 270400))
  #define HAVE_IMAGEIO_CODEC_COMPARISON_TELEMETRY_HANDLER 1
  #endif
 +
-+/* On WPE for Android, the system freezes the processes of an app only together with the app, so a suspended auxiliary
-+   process keeps running while the app runs: suspension only ranks it lower and has it free memory. */
++/* A suspended auxiliary process keeps running: suspension only ranks it lower and has it free memory. On WPE for
++   Android, the embedder's process manager must not suspend or freeze processes on its own. */
 +#if PLATFORM(WPE) && OS(ANDROID)
 +#define HAVE_RUNNING_SUSPENDED_PROCESSES 1
 +#endif
 diff --git a/Source/WTF/wtf/PlatformUse.h b/Source/WTF/wtf/PlatformUse.h
-index 3ac1f0350ddb..6cfd0d50d09a 100644
+index 3ac1f0350dd..6a80f260ca7 100644
 --- a/Source/WTF/wtf/PlatformUse.h
 +++ b/Source/WTF/wtf/PlatformUse.h
-@@ -336,6 +336,12 @@
+@@ -336,6 +336,13 @@
  #define USE_RUNNINGBOARD 1
  #endif
  
-+/* The system ranks auxiliary processes by the assertions the UI process takes on them, and may suspend or end the
-+   ones that do not need to run. On WPE for Android, the embedder's process manager applies them. */
++/* The system ranks auxiliary processes by the assertions the UI process takes on them, and may end the ones that do not
++   need to run, or suspend them unless HAVE(RUNNING_SUSPENDED_PROCESSES). On WPE for Android, the embedder's process
++   manager applies the assertions. */
 +#if USE(RUNNINGBOARD) || (PLATFORM(WPE) && OS(ANDROID))
 +#define USE_PROCESS_ASSERTIONS 1
 +#endif
@@ -128,72 +126,52 @@ index 3ac1f0350ddb..6cfd0d50d09a 100644
  #if PLATFORM(MAC)
  #define USE_NSPRESENTATIONSTATE 1
  #endif
-diff --git a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
-index 3862814092a5..8bbbaec6890d 100644
---- a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
-+++ b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
-@@ -203,7 +203,7 @@ NetworkConnectionToWebProcess::NetworkConnectionToWebProcess(WebCore::ProcessIde
-     Ref protectedConnection = m_connection;
-     protectedConnection->setOnlySendMessagesAsDispatchWhenWaitingForSyncReplyWhenProcessingSuchAMessage(true);
-     protectedConnection->open(*this);
--#if USE(RUNNINGBOARD)
-+#if USE(PROCESS_ASSERTIONS)
-     protectedConnection->setOutgoingMessageQueueIsGrowingLargeCallback([weakThis = WeakPtr { *this }] {
-         ensureOnMainRunLoop([weakThis] {
-             if (weakThis)
 diff --git a/Source/WebKit/UIProcess/AuxiliaryProcessProxy.cpp b/Source/WebKit/UIProcess/AuxiliaryProcessProxy.cpp
-index 81f2c0263f80..ddc0ffd75548 100644
+index 81f2c0263f8..70547a42951 100644
 --- a/Source/WebKit/UIProcess/AuxiliaryProcessProxy.cpp
 +++ b/Source/WebKit/UIProcess/AuxiliaryProcessProxy.cpp
-@@ -462,8 +462,11 @@ void AuxiliaryProcessProxy::didFinishLaunching(ProcessLauncher* launcher, IPC::C
+@@ -462,8 +462,9 @@ void AuxiliaryProcessProxy::didFinishLaunching(ProcessLauncher* launcher, IPC::C
  
      drainPendingMessages(*connection);
  
-+#if USE(PROCESS_ASSERTIONS)
-+    if (ProcessThrottler::appliesThrottleStates())
++    if (ProcessAssertion::isSupported())
 +        protect(throttler())->didConnectToProcess(*this);
-+#endif
  #if USE(RUNNINGBOARD)
 -    protect(throttler())->didConnectToProcess(*this);
  #if PLATFORM(MAC)
      updateJetsamBoostAssertion();
  #endif
-@@ -477,14 +480,18 @@ void AuxiliaryProcessProxy::didFinishLaunching(ProcessLauncher* launcher, IPC::C
- 
- void AuxiliaryProcessProxy::outgoingMessageQueueIsGrowingLarge()
- {
--#if USE(RUNNINGBOARD)
-+#if USE(PROCESS_ASSERTIONS)
-     wakeUpTemporarilyForIPC();
- #endif
- }
- 
--#if USE(RUNNINGBOARD)
-+#if USE(PROCESS_ASSERTIONS)
- void AuxiliaryProcessProxy::wakeUpTemporarilyForIPC()
- {
-+    // A process can only be suspended when its throttler applies its states.
-+    if (!ProcessThrottler::appliesThrottleStates())
-+        return;
-+
-     // If we keep trying to send IPC to a suspended process, the outgoing message queue may grow large and result
-     // in increased memory usage. To avoid this, we allow the process to stay alive for 1 second after draining
-     // its message queue.
 diff --git a/Source/WebKit/UIProcess/AuxiliaryProcessProxy.h b/Source/WebKit/UIProcess/AuxiliaryProcessProxy.h
-index e82b748de9d8..ce2ee4029d6b 100644
+index e82b748de9d..9cea9e82dcb 100644
 --- a/Source/WebKit/UIProcess/AuxiliaryProcessProxy.h
 +++ b/Source/WebKit/UIProcess/AuxiliaryProcessProxy.h
-@@ -233,7 +233,7 @@ public:
+@@ -196,6 +196,10 @@ public:
+     ProcessID processID() const { return m_processLauncher ? m_processLauncher->processID() : 0; }
+     // Use in termination reports, since `terminate()` clears `processID()`.
+     ProcessID lastProcessID() const { return processID() ?: m_terminatedProcessID; }
++#if OS(ANDROID)
++    // The identifier that the WPE process manager gave the process, or 0.
++    uint64_t managedProcessID() const { return m_processLauncher ? m_processLauncher->managedProcessID() : 0; }
++#endif
  
-     std::optional<SandboxExtensionHandle> createMobileGestaltSandboxExtensionIfNeeded() const;
+     bool canSendMessage() const { return state() != State::Terminated;}
+     bool sendMessage(UniqueRef<IPC::Encoder>&&, OptionSet<IPC::SendOption>, std::optional<IPC::Connection::AsyncReplyHandler> = std::nullopt, ShouldStartProcessThrottlerActivity = ShouldStartProcessThrottlerActivity::Yes);
+diff --git a/Source/WebKit/UIProcess/Launcher/ProcessLauncher.h b/Source/WebKit/UIProcess/Launcher/ProcessLauncher.h
+index c024581c649..fea184aa7ae 100644
+--- a/Source/WebKit/UIProcess/Launcher/ProcessLauncher.h
++++ b/Source/WebKit/UIProcess/Launcher/ProcessLauncher.h
+@@ -148,6 +148,9 @@ public:
  
--#if USE(RUNNINGBOARD)
-+#if USE(PROCESS_ASSERTIONS)
-     void wakeUpTemporarilyForIPC();
- #endif
+     bool isLaunching() const { return m_isLaunching; }
+     ProcessID processID() const { return m_processID; }
++#if OS(ANDROID)
++    uint64_t managedProcessID() const { return m_managedProcessID; }
++#endif
  
+     void terminateProcess(const String& reason = { });
+     void invalidate();
 diff --git a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
-index fc192fcc76dd..f94195732f01 100644
+index 320ee202c37..b382ad9eeba 100644
 --- a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
 +++ b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
 @@ -294,7 +294,7 @@ NetworkProcessProxy::NetworkProcessProxy()
@@ -205,28 +183,10 @@ index fc192fcc76dd..f94195732f01 100644
      , m_backgroundActivityToPreventSuspension(protect(throttler())->backgroundActivity("Prevent suspension"_s))
  #endif
  {
-@@ -2288,7 +2288,7 @@ void NetworkProcessProxy::didPerformEvictionForDomains(PAL::SessionID sessionID,
-         store->client().didEvictDataForDomains(domains);
- }
- 
--#if USE(RUNNINGBOARD)
-+#if USE(PROCESS_ASSERTIONS)
- void NetworkProcessProxy::wakeUpWebProcessForIPC(WebCore::ProcessIdentifier processIdentifier)
- {
-     auto webProcess = WebProcessProxy::processForIdentifier(processIdentifier);
 diff --git a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.h b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.h
-index fb7eb9e90cf2..d348c14553a6 100644
+index fb7eb9e90cf..270522dea45 100644
 --- a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.h
 +++ b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.h
-@@ -463,7 +463,7 @@ private:
-     static void platformObserveTrackingPreventionContentRuleListUpdates();
- #endif
- 
--#if USE(RUNNINGBOARD)
-+#if USE(PROCESS_ASSERTIONS)
-     void wakeUpWebProcessForIPC(WebCore::ProcessIdentifier);
- #endif
- 
 @@ -545,12 +545,14 @@ private:
      unsigned m_pendingAddAllowedWebPageProxyIdentifierReplies { 0 };
      WeakHashMap<WebProcessProxy, HashSet<String>> m_allowedFilePathsByProcess;
@@ -243,28 +203,15 @@ index fb7eb9e90cf2..d348c14553a6 100644
      const Ref<ProcessThrottlerActivity> m_backgroundActivityToPreventSuspension;
  #endif
  
-diff --git a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.messages.in b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.messages.in
-index 316b6364182e..c9d426bad5e1 100644
---- a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.messages.in
-+++ b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.messages.in
-@@ -114,7 +114,7 @@ messages -> NetworkProcessProxy WantsDispatchMessage {
- 
-     DidPerformEvictionForDomains(PAL::SessionID sessionID, Vector<WebCore::RegistrableDomain> domains)
- 
--#if USE(RUNNINGBOARD)
-+#if USE(PROCESS_ASSERTIONS)
-     WakeUpWebProcessForIPC(WebCore::ProcessIdentifier processIdentifier)
- #endif
- 
 diff --git a/Source/WebKit/UIProcess/ProcessAssertion.cpp b/Source/WebKit/UIProcess/ProcessAssertion.cpp
-index 910dd274e1da..70389fbe981d 100644
+index 910dd274e1d..4aa9555fb36 100644
 --- a/Source/WebKit/UIProcess/ProcessAssertion.cpp
 +++ b/Source/WebKit/UIProcess/ProcessAssertion.cpp
 @@ -31,6 +31,11 @@
  #include <wtf/RunLoop.h>
  #include <wtf/TZoneMallocInlines.h>
  
-+#if USE(PROCESS_ASSERTIONS) && OS(ANDROID)
++#if OS(ANDROID)
 +#include <wpe/wpe-platform.h>
 +#include <wtf/MainThread.h>
 +#endif
@@ -276,8 +223,8 @@ index 910dd274e1da..70389fbe981d 100644
  Ref<ProcessAssertion> ProcessAssertion::create(AuxiliaryProcessProxy& process, const String& reason, ProcessAssertionType type, Mode mode, CompletionHandler<void()>&& acquisisionHandler)
  {
      auto assertion = adoptRef(*new ProcessAssertion(process.processID(), reason, type, process.environmentIdentifier()));
-+#if USE(PROCESS_ASSERTIONS) && OS(ANDROID)
-+    assertion->setIsOnAuxiliaryProcess();
++#if OS(ANDROID)
++    assertion->setManagedProcessID(process.managedProcessID());
 +#endif
      assertion->acquireAssertion(mode, WTF::move(acquisisionHandler));
      return assertion;
@@ -286,34 +233,20 @@ index 910dd274e1da..70389fbe981d 100644
  Ref<ProcessAndUIAssertion> ProcessAndUIAssertion::create(AuxiliaryProcessProxy& process, const String& reason, ProcessAssertionType type, Mode mode, CompletionHandler<void()>&& acquisisionHandler)
  {
      auto assertion = adoptRef(*new ProcessAndUIAssertion(process.processID(), reason, type, process.environmentIdentifier()));
-+#if USE(PROCESS_ASSERTIONS) && OS(ANDROID)
-+    assertion->setIsOnAuxiliaryProcess();
++#if OS(ANDROID)
++    assertion->setManagedProcessID(process.managedProcessID());
 +#endif
      assertion->acquireAssertion(mode, WTF::move(acquisisionHandler));
      return assertion;
  }
-@@ -134,6 +145,13 @@ Ref<ProcessAndUIAssertion> ProcessAndUIAssertion::create(ProcessID processID, co
- 
- #endif
- 
-+#if USE(RUNNINGBOARD)
-+bool ProcessAssertion::isSupported()
-+{
-+    return true;
-+}
-+#endif
-+
- #if !PLATFORM(COCOA) || !USE(RUNNINGBOARD)
- 
- ProcessAssertion::ProcessAssertion(ProcessID pid, const String& reason, ProcessAssertionType assertionType, const String&)
-@@ -143,21 +161,86 @@ ProcessAssertion::ProcessAssertion(ProcessID pid, const String& reason, ProcessA
+@@ -143,8 +154,74 @@ ProcessAssertion::ProcessAssertion(ProcessID pid, const String& reason, ProcessA
  {
  }
  
-+#if USE(PROCESS_ASSERTIONS) && OS(ANDROID)
++#if OS(ANDROID)
 +
 +// On Android, the embedder's WPE process manager turns each assertion into a priority hold, which it applies to the
-+// service backing the process. A near suspended assertion takes no hold: the process does not need to run.
++// service backing the process. A near suspended assertion takes no hold: the process is idle.
 +static std::optional<WPEProcessPriority> processPriority(ProcessAssertionType type)
 +{
 +    switch (type) {
@@ -356,14 +289,14 @@ index 910dd274e1da..70389fbe981d 100644
 +    ASSERT(!m_priorityID);
 +
 +    auto priority = processPriority(m_assertionType);
-+    if (!priority || !m_isOnAuxiliaryProcess || m_pid <= 0)
++    if (!priority || !m_managedProcessID)
 +        return;
 +
 +    auto* processManager = wpe_process_manager_get_default();
 +    if (!processManager)
 +        return;
 +
-+    m_priorityID = wpe_process_manager_acquire_priority(processManager, m_pid, *priority);
++    m_priorityID = wpe_process_manager_acquire_priority(processManager, m_managedProcessID, *priority);
 +    if (m_priorityID)
 +        m_processManager = processManager;
 +}
@@ -372,39 +305,42 @@ index 910dd274e1da..70389fbe981d 100644
 +
  ProcessAssertion::~ProcessAssertion() = default;
  
--double ProcessAssertion::remainingRunTimeInSeconds(ProcessID)
 +void ProcessAssertion::acquireSync()
- {
--    return 0;
- }
- 
++{
++}
++
 +#endif
 +
+ double ProcessAssertion::remainingRunTimeInSeconds(ProcessID)
+ {
+     return 0;
+@@ -152,14 +229,13 @@ double ProcessAssertion::remainingRunTimeInSeconds(ProcessID)
+ 
  void ProcessAssertion::acquireAsync(CompletionHandler<void()>&& completionHandler)
  {
-+    // Taking the assertion does not block, so it is taken right away. A previous assertion of the throttler, kept alive
-+    // by the completion handler, is released only after this one is in place.
++    // The assertion is taken right away: a previous assertion of the throttler, which the completion handler keeps
++    // alive, is then released only after this one is in place.
 +    acquireSync();
      if (completionHandler)
          RunLoop::mainSingleton().dispatch(WTF::move(completionHandler));
  }
  
 -void ProcessAssertion::acquireSync()
-+double ProcessAssertion::remainingRunTimeInSeconds(ProcessID)
- {
-+    return 0;
- }
- 
+-{
+-}
+-
  ProcessAndUIAssertion::ProcessAndUIAssertion(ProcessID pid, const String& reason, ProcessAssertionType assertionType, const String& environmentIdentifier)
+     : ProcessAssertion(pid, reason, assertionType, environmentIdentifier)
+ {
 diff --git a/Source/WebKit/UIProcess/ProcessAssertion.h b/Source/WebKit/UIProcess/ProcessAssertion.h
-index f8e2a2349b3d..0bd947b90318 100644
+index f8e2a2349b3..a8c4c2dfedf 100644
 --- a/Source/WebKit/UIProcess/ProcessAssertion.h
 +++ b/Source/WebKit/UIProcess/ProcessAssertion.h
 @@ -51,6 +51,12 @@ OBJC_CLASS RBSAssertion;
  OBJC_CLASS WKRBSAssertionDelegate;
  #endif // USE(RUNNINGBOARD)
  
-+#if USE(PROCESS_ASSERTIONS) && OS(ANDROID)
++#if OS(ANDROID)
 +#include <wtf/glib/GRefPtr.h>
 +
 +typedef struct _WPEProcessManager WPEProcessManager;
@@ -413,36 +349,42 @@ index f8e2a2349b3d..0bd947b90318 100644
  #if USE(EXTENSIONKIT)
  OBJC_CLASS BEWebContentProcess;
  OBJC_CLASS BENetworkingProcess;
-@@ -84,6 +90,10 @@ public:
+@@ -84,6 +90,15 @@ public:
      static Ref<ProcessAssertion> create(AuxiliaryProcessProxy&, const String& reason, ProcessAssertionType, Mode = Mode::Async, CompletionHandler<void()>&& acquisisionHandler = nullptr);
  
      static double remainingRunTimeInSeconds(ProcessID);
-+#if USE(PROCESS_ASSERTIONS)
-+    // Whether the system applies assertions. On WPE for Android, only when the process manager ranks processes.
++    // Whether the system applies assertions. Otherwise every process counts as in the foreground, and its throttler is
++    // never connected to it. On WPE for Android, the system applies them when the process manager ranks processes.
++#if USE(RUNNINGBOARD)
++    static constexpr bool isSupported() { return true; }
++#elif OS(ANDROID)
 +    static bool isSupported();
++#else
++    static constexpr bool isSupported() { return false; }
 +#endif
      virtual ~ProcessAssertion();
  
      void setPrepareForInvalidationHandler(Function<void()>&& handler) { m_prepareForInvalidationHandler = WTF::move(handler); }
-@@ -112,6 +122,10 @@ protected:
+@@ -112,6 +127,10 @@ protected:
      void acquireAsync(CompletionHandler<void()>&&);
      void acquireSync();
  
-+#if USE(PROCESS_ASSERTIONS) && OS(ANDROID)
-+    void setIsOnAuxiliaryProcess() { m_isOnAuxiliaryProcess = true; }
++#if OS(ANDROID)
++    void setManagedProcessID(uint64_t managedProcessID) { m_managedProcessID = managedProcessID; }
 +#endif
 +
  #if USE(RUNNINGBOARD)
      void processAssertionWillBeInvalidated();
      virtual void processAssertionWasInvalidated();
-@@ -125,6 +139,13 @@ private:
+@@ -125,6 +144,14 @@ private:
      const RetainPtr<RBSAssertion> m_rbsAssertion;
      RetainPtr<WKRBSAssertionDelegate> m_delegate;
      bool m_wasInvalidated { false };
 +#endif
-+#if USE(PROCESS_ASSERTIONS) && OS(ANDROID)
-+    // Only assertions on auxiliary processes hold a priority: the process manager knows only the processes it launched.
-+    bool m_isOnAuxiliaryProcess { false };
++#if OS(ANDROID)
++    // The identifier that the WPE process manager gave the process, or 0 for a process that it did not launch, such as
++    // the UI process, on which an assertion holds no priority.
++    uint64_t m_managedProcessID { 0 };
 +    // The priority this assertion holds, or 0, and the WPE process manager that holds it.
 +    uint64_t m_priorityID { 0 };
 +    GRefPtr<WPEProcessManager> m_processManager;
@@ -450,31 +392,18 @@ index f8e2a2349b3d..0bd947b90318 100644
      Function<void()> m_prepareForInvalidationHandler;
      Function<void()> m_invalidationHandler;
 diff --git a/Source/WebKit/UIProcess/ProcessThrottler.cpp b/Source/WebKit/UIProcess/ProcessThrottler.cpp
-index 753ad2502de2..4403c8961d91 100644
+index 979235772cc..61cf2796f77 100644
 --- a/Source/WebKit/UIProcess/ProcessThrottler.cpp
 +++ b/Source/WebKit/UIProcess/ProcessThrottler.cpp
-@@ -145,10 +145,20 @@ ProcessThrottler::ProcessThrottler(AuxiliaryProcessProxy& process, bool shouldTa
+@@ -145,6 +145,7 @@ ProcessThrottler::ProcessThrottler(AuxiliaryProcessProxy& process, bool shouldTa
      , m_prepareToSuspendTimeoutTimer(RunLoop::mainSingleton(), "ProcessThrottler::PrepareToSuspendTimeoutTimer"_s, this, &ProcessThrottler::prepareToSuspendTimeoutTimerFired)
      , m_dropNearSuspendedAssertionTimer(RunLoop::mainSingleton(), "ProcessThrottler::DropNearSuspendedAssertionTimer"_s, this, &ProcessThrottler::dropNearSuspendedAssertionTimerFired)
      , m_prepareToDropLastAssertionTimeoutTimer(RunLoop::mainSingleton(), "ProcessThrottler::PrepareToDropLastAssertionTimeoutTimer"_s, this, &ProcessThrottler::prepareToDropLastAssertionTimeoutTimerFired)
-+    , m_state(appliesThrottleStates() ? ProcessThrottleState::Suspended : ProcessThrottleState::Foreground)
++    , m_state(ProcessAssertion::isSupported() ? ProcessThrottleState::Suspended : ProcessThrottleState::Foreground)
      , m_shouldTakeUIBackgroundAssertion(shouldTakeUIBackgroundAssertion)
  {
  }
- 
-+bool ProcessThrottler::appliesThrottleStates()
-+{
-+#if USE(PROCESS_ASSERTIONS)
-+    return ProcessAssertion::isSupported();
-+#else
-+    return false;
-+#endif
-+}
-+
- ProcessThrottler::~ProcessThrottler()
- {
-     invalidateAllActivities(ShouldNotifyProcess::No);
-@@ -303,14 +313,15 @@ ProcessAssertionType ProcessThrottler::assertionTypeForState(ProcessThrottleStat
+@@ -303,14 +304,15 @@ ProcessAssertionType ProcessThrottler::assertionTypeForState(ProcessThrottleStat
      RELEASE_ASSERT_NOT_REACHED();
  }
  
@@ -488,26 +417,15 @@ index 753ad2502de2..4403c8961d91 100644
 +#if !USE(PROCESS_ASSERTIONS)
      ASSERT_NOT_REACHED();
  #endif
-+    ASSERT(appliesThrottleStates());
++    ASSERT(ProcessAssertion::isSupported());
  
      assertIfCalledFromBackgroundThread();
  
 diff --git a/Source/WebKit/UIProcess/ProcessThrottler.h b/Source/WebKit/UIProcess/ProcessThrottler.h
-index bf7d6fff9758..726aac934e1f 100644
+index bf7d6fff975..fea03b68dab 100644
 --- a/Source/WebKit/UIProcess/ProcessThrottler.h
 +++ b/Source/WebKit/UIProcess/ProcessThrottler.h
-@@ -135,6 +135,10 @@ public:
- 
-     using TimedActivity = ProcessThrottlerTimedActivity;
- 
-+    // Whether the system applies the state of each process. Otherwise processes always run, and the throttler is
-+    // never connected to them.
-+    static bool appliesThrottleStates();
-+
-     void didConnectToProcess(AuxiliaryProcessProxy&);
-     void didDisconnectFromProcess();
-     bool shouldBeRunnable() const { return !m_foregroundActivities.computeIsEmpty() || !m_backgroundActivities.computeIsEmpty(); }
-@@ -192,11 +196,7 @@ private:
+@@ -192,11 +192,7 @@ private:
      WeakHashSet<Activity> m_foregroundActivities;
      WeakHashSet<Activity> m_backgroundActivities;
      std::optional<uint64_t> m_pendingRequestToSuspendID;
@@ -521,7 +439,7 @@ index bf7d6fff9758..726aac934e1f 100644
      const bool m_shouldTakeUIBackgroundAssertion { false };
      bool m_shouldTakeNearSuspendedAssertion { true };
 diff --git a/Source/WebKit/UIProcess/ProvisionalPageProxy.cpp b/Source/WebKit/UIProcess/ProvisionalPageProxy.cpp
-index 203bc21e8dcb..a694bb7b9e4e 100644
+index 203bc21e8dc..a694bb7b9e4 100644
 --- a/Source/WebKit/UIProcess/ProvisionalPageProxy.cpp
 +++ b/Source/WebKit/UIProcess/ProvisionalPageProxy.cpp
 @@ -97,7 +97,7 @@ ProvisionalPageProxy::ProvisionalPageProxy(WebPageProxy& page, Ref<FrameProcess>
@@ -534,7 +452,7 @@ index 203bc21e8dcb..a694bb7b9e4e 100644
  #endif
  #if HAVE(VISIBILITY_PROPAGATION_VIEW)
 diff --git a/Source/WebKit/UIProcess/ProvisionalPageProxy.h b/Source/WebKit/UIProcess/ProvisionalPageProxy.h
-index 1b7349c269ff..fe738056291d 100644
+index 1b7349c269f..fe738056291 100644
 --- a/Source/WebKit/UIProcess/ProvisionalPageProxy.h
 +++ b/Source/WebKit/UIProcess/ProvisionalPageProxy.h
 @@ -267,7 +267,7 @@ private:
@@ -547,10 +465,10 @@ index 1b7349c269ff..fe738056291d 100644
  #endif
  #if HAVE(VISIBILITY_PROPAGATION_VIEW)
 diff --git a/Source/WebKit/UIProcess/SuspendedPageProxy.cpp b/Source/WebKit/UIProcess/SuspendedPageProxy.cpp
-index 133f04bae5d5..ef34270a1f11 100644
+index 01730ce5a40..0626b5a91c5 100644
 --- a/Source/WebKit/UIProcess/SuspendedPageProxy.cpp
 +++ b/Source/WebKit/UIProcess/SuspendedPageProxy.cpp
-@@ -145,7 +145,7 @@ SuspendedPageProxy::SuspendedPageProxy(WebPageProxy& page, Ref<WebProcessProxy>&
+@@ -144,7 +144,7 @@ SuspendedPageProxy::SuspendedPageProxy(WebPageProxy& page, Ref<WebProcessProxy>&
      , m_mainFrame(WTF::move(mainFrame))
      , m_browsingContextGroup(WTF::move(browsingContextGroup))
      , m_suspensionTimeoutTimer(RunLoop::mainSingleton(), "SuspendedPageProxy::SuspensionTimeoutTimer"_s, this, &SuspendedPageProxy::suspensionTimedOut)
@@ -559,7 +477,7 @@ index 133f04bae5d5..ef34270a1f11 100644
      , m_suspensionActivity(protect(m_process->throttler())->backgroundActivity("Page suspension for back/forward cache"_s))
  #endif
  #if HAVE(VISIBILITY_PROPAGATION_VIEW)
-@@ -215,7 +215,7 @@ SuspendedPageProxy::~SuspendedPageProxy()
+@@ -214,7 +214,7 @@ SuspendedPageProxy::~SuspendedPageProxy()
      allSuspendedPages().remove(*this);
  
      m_suspensionTimeoutTimer.stop();
@@ -568,7 +486,7 @@ index 133f04bae5d5..ef34270a1f11 100644
      m_suspensionActivity = nullptr;
  #endif
      m_messageReceiverRegistration.stopReceivingMessages();
-@@ -314,7 +314,7 @@ void SuspendedPageProxy::didProcessRequestToSuspend(SuspensionState newSuspensio
+@@ -313,7 +313,7 @@ void SuspendedPageProxy::didProcessRequestToSuspend(SuspensionState newSuspensio
      if (m_suspensionState != SuspensionState::Suspending)
          return;
  
@@ -578,7 +496,7 @@ index 133f04bae5d5..ef34270a1f11 100644
  #endif
  
 diff --git a/Source/WebKit/UIProcess/SuspendedPageProxy.h b/Source/WebKit/UIProcess/SuspendedPageProxy.h
-index 4faf963f81a9..b243da7b638d 100644
+index 4faf963f81a..b243da7b638 100644
 --- a/Source/WebKit/UIProcess/SuspendedPageProxy.h
 +++ b/Source/WebKit/UIProcess/SuspendedPageProxy.h
 @@ -134,7 +134,7 @@ private:
@@ -591,10 +509,10 @@ index 4faf963f81a9..b243da7b638d 100644
  #endif
  #if HAVE(VISIBILITY_PROPAGATION_VIEW)
 diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
-index b87cd49b06b2..1072074455df 100644
+index 47f43082e15..78627d6ec2c 100644
 --- a/Source/WebKit/UIProcess/WebPageProxy.cpp
 +++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
-@@ -620,7 +620,7 @@ static bool shouldUseEnhancedSecurityHeuristics(const Ref<WebPreferences>& prefe
+@@ -621,7 +621,7 @@ static bool shouldUseEnhancedSecurityHeuristics(const Ref<WebPreferences>& prefe
          && !preferences->enhancedSecurityForceDisabled();
  }
  
@@ -603,7 +521,7 @@ index b87cd49b06b2..1072074455df 100644
  static constexpr Seconds audibleActivityClearDelay = 10_s;
  #endif
  
-@@ -4402,7 +4402,7 @@ void WebPageProxy::updateThrottleState(ShouldTakeBackgroundActivities shouldTake
+@@ -4413,7 +4413,7 @@ void WebPageProxy::updateThrottleState(ShouldTakeBackgroundActivities shouldTake
      else if (!internals().pageIsUserObservableCount)
          internals().pageIsUserObservableCount = processPool->userObservablePageCount();
  
@@ -612,20 +530,7 @@ index b87cd49b06b2..1072074455df 100644
      if (isViewVisible()) {
          if (!hasValidVisibleActivity()) {
              WEBPAGEPROXY_RELEASE_LOG(ProcessSuspension, "updateThrottleState: UIProcess is taking a foreground assertion because the view is visible");
-@@ -4486,10 +4486,10 @@ void WebPageProxy::waitForDidUpdateActivityState(ActivityStateChangeID activityS
-     if (m_waitingForDidUpdateActivityState)
-         return;
- 
--#if USE(RUNNINGBOARD)
-+#if USE(PROCESS_ASSERTIONS)
-     // Hail Mary check. Should not be possible (dispatchActivityStateChange should force async if not visible,
-     // and if visible we should be holding an assertion) - but we should never block on a suspended process.
--    if (!hasValidVisibleActivity()) {
-+    if (ProcessThrottler::appliesThrottleStates() && !hasValidVisibleActivity()) {
-         ASSERT_NOT_REACHED();
-         return;
-     }
-@@ -9813,6 +9813,8 @@ void WebPageProxy::runJavaScriptInFrameInScriptWorld(RunJavaScriptParameters&& p
+@@ -9820,6 +9820,8 @@ void WebPageProxy::runJavaScriptInFrameInScriptWorld(RunJavaScriptParameters&& p
  #if USE(RUNNINGBOARD)
      if (RefPtr pageClient = this->pageClient(); pageClient && pageClient->canTakeForegroundAssertions())
          activity = protect(processContainingFrame(frameID)->throttler())->foregroundActivity("WebPageProxy::runJavaScriptInFrameInScriptWorld"_s);
@@ -635,7 +540,7 @@ index b87cd49b06b2..1072074455df 100644
  
      sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::RunJavaScriptInFrameInScriptWorld(parameters, frameID, world.worldDataForProcess(processContainingFrame(frameID)), wantsResult), [activity = WTF::move(activity), loggingIdentifier, world = Ref { world }, callbackFunction = WTF::move(callbackFunction)](auto&& result) mutable {
 diff --git a/Source/WebKit/UIProcess/WebProcessProxy.cpp b/Source/WebKit/UIProcess/WebProcessProxy.cpp
-index bb69a050b35b..0a15d14709b8 100644
+index b72a1833db3..8209475d97d 100644
 --- a/Source/WebKit/UIProcess/WebProcessProxy.cpp
 +++ b/Source/WebKit/UIProcess/WebProcessProxy.cpp
 @@ -1157,7 +1157,7 @@ static bool pageWantsNearSuspendedAssertionDroppedAfterDelay(WebPageProxy& page)
@@ -665,10 +570,10 @@ index bb69a050b35b..0a15d14709b8 100644
      if (isStandaloneServiceWorkerProcess()) {
          WEBPROCESSPROXY_RELEASE_LOG(ProcessSuspension, "didChangeThrottleState: Release all assertions for network process because this is a service worker process without page");
 diff --git a/Source/WebKit/UIProcess/WebProcessProxy.h b/Source/WebKit/UIProcess/WebProcessProxy.h
-index 8b08691948f4..8fa9889de950 100644
+index 913d352cef5..76efecf7349 100644
 --- a/Source/WebKit/UIProcess/WebProcessProxy.h
 +++ b/Source/WebKit/UIProcess/WebProcessProxy.h
-@@ -916,7 +916,9 @@ private:
+@@ -915,7 +915,9 @@ private:
      ForegroundWebProcessToken m_foregroundToken;
      BackgroundWebProcessToken m_backgroundToken;
      bool m_areThrottleStateChangesEnabled { true };

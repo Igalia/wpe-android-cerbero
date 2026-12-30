@@ -1,4 +1,4 @@
-From a2c38b1ed2c118251a1874912befb86abb2e91b3 Mon Sep 17 00:00:00 2001
+From 2171dae0b7b4ecac77692a903a14936f3c7bd55c Mon Sep 17 00:00:00 2001
 From: "Juan J. Sanchez" <jjsanchez@igalia.com>
 Date: Fri, 20 Nov 2026 19:07:38 +0100
 Subject: [PATCH] [WPE][Android] Let hidden pages that change their title go
@@ -16,7 +16,8 @@ Android then ended first when memory ran low.
 This change no longer takes the activity where suspended processes keep
 running, as it is not taken on iPhone either.
 
-No new tests (OOPS!).
+No new tests: this only changes WPE on Android, where the layout and API tests do
+not run.
 
 * Source/WebKit/UIProcess/WebPageProxy.cpp:
 (WebKit::WebPageProxy::didReceiveTitleForFrame):
@@ -25,10 +26,10 @@ No new tests (OOPS!).
  1 file changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
-index b37209b950..7e2490b26d 100644
+index 78627d6ec2c..af3406ddb71 100644
 --- a/Source/WebKit/UIProcess/WebPageProxy.cpp
 +++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
-@@ -11751,7 +11751,13 @@ void WebPageProxy::didReceiveTitleForFrame(IPC::Connection& connection, FrameIde
+@@ -12873,7 +12873,13 @@ void WebPageProxy::didReceiveTitleForFrame(IPC::Connection&, FrameIdentifier fra
  #if PLATFORM(IOS_FAMILY)
          deviceClassIsSmallScreen = PAL::deviceClassIsSmallScreen();
  #endif
