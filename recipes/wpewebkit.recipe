@@ -103,6 +103,7 @@ class Recipe(recipe.Recipe):
         'wpewebkit/0011-WPE-Follow-changes-of-the-refresh-rate-of-a-screen.patch',
         'wpewebkit/0012-WPE-Support-date-and-time-input-types.patch',
         'wpewebkit/0013-GTK-WPE-Clicks-and-context-menus-are-lost-while-a-to.patch',
+        'wpewebkit/0014-GTK-WPE-Add-API-to-tell-whether-two-views-share-a-we.patch',
     ]
 
     files_libs = [
