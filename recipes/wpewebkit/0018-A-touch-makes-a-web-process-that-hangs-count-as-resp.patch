@@ -1,0 +1,52 @@
+From 41330e2ba3c5f7f1f495de5f951ea06974ea484f Mon Sep 17 00:00:00 2001
+From: "Juan J. Sanchez" <jjsanchez@igalia.com>
+Date: Fri, 25 Dec 2026 12:43:40 +0100
+Subject: [PATCH] A touch makes a web process that hangs count as
+ responsive
+
+Need the bug URL (OOPS!).
+
+Reviewed by NOBODY (OOPS!).
+
+When a page does not listen to touches where the user touches it, or cannot
+prevent what they do, the web process answers a touch from its event dispatcher
+thread. WebPageProxy stops the responsiveness timer with that answer, although
+the main thread may hang. So once the page client heard that the process is
+unresponsive, the next touch tells it that the process is responsive again.
+
+Ask the main thread once a touch is answered, as wheel events already do for the
+same reason, and let its answer stop the timer. A page that shows an alert, a
+confirm or a prompt dialog is not asked, as its main thread answers nothing until
+the dialog is answered.
+
+* Source/WebKit/UIProcess/WebPageProxy.cpp:
+(WebKit::WebPageProxy::processNextQueuedTouchEvent):
+---
+ Source/WebKit/UIProcess/WebPageProxy.cpp | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index b33aa78d315..562a0c3ef59 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -6498,8 +6498,15 @@ void WebPageProxy::processNextQueuedTouchEvent()
+ 
+     protect(legacyMainFrameProcess())->startResponsivenessTimer();
+     sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::EventDispatcher::TouchEvent(webPageIDInProcess(processContainingFrame(frameID)), frameID, sentEvent.copyRef()), [this, protectedThis = Ref { *this }, sentEvent](IPC::Connection* connection, WebKit::WebEventType eventType, bool handled, OptionSet<WebCore::TouchAction> touchActions) mutable {
+-        if (connection)
+-            WebProcessProxy::fromConnection(*connection)->stopResponsivenessTimer();
++        if (connection) {
++            // The event dispatcher thread may have answered, which tells nothing about the main thread. Ask that one, unless it waits
++            // for the answer to a dialog.
++            Ref process = WebProcessProxy::fromConnection(*connection);
++            if (m_isRunningModalJavaScriptDialog)
++                process->stopResponsivenessTimer();
++            else
++                process->checkForResponsiveness({ }, WebProcessProxy::UseLazyStop::Yes);
++        }
+ 
+         // Ignore replies for events that have already been discarded, e.g. because the page was closed or the
+         // web process exited. handleTouchEvent() never replaces the event at the head of the queue.
+-- 
+2.53.0
+

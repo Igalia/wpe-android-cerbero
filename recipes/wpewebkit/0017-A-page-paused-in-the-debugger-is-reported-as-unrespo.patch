@@ -1,0 +1,41 @@
+From f513df79202b243896155b3b36dfb84e909663b8 Mon Sep 17 00:00:00 2001
+From: "Juan J. Sanchez" <jjsanchez@igalia.com>
+Date: Fri, 25 Dec 2026 11:42:18 +0100
+Subject: [PATCH] A page paused in the debugger is reported as
+ unresponsive
+
+Need the bug URL (OOPS!).
+
+Reviewed by NOBODY (OOPS!).
+
+When a script pauses at a breakpoint while the page handles an event, such as a
+click, the web process answers that event only once the script resumes. The
+responsiveness timer goes on, so 3 seconds later the page client hears that the
+process is unresponsive, and may offer to end the page that is being debugged.
+
+Turn off the timer when the debugger pauses, as is done for the modal dialogs of
+pages, which hold the web process in the same way.
+
+* Source/WebKit/UIProcess/WebPageProxy.cpp:
+(WebKit::WebPageProxy::debuggerDidPause):
+---
+ Source/WebKit/UIProcess/WebPageProxy.cpp | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index 7e1de47691d..b33aa78d315 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -3797,6 +3797,9 @@ void WebPageProxy::frameDidContinueForDebugger(IPC::Connection& connection, WebC
+ 
+ void WebPageProxy::debuggerDidPause(IPC::Connection& connection)
+ {
++    // The web process can't answer what it was handling until it resumes, as with a modal dialog.
++    WebProcessProxy::fromConnection(connection)->stopResponsivenessTimer();
++
+     if (m_isClosed || internals().mouseEventQueue.isEmpty())
+         return;
+ 
+-- 
+2.53.0
+
