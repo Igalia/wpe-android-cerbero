@@ -1,0 +1,166 @@
+From f88621a8538ca03e30ebd24835eb98cd0e5b2c12 Mon Sep 17 00:00:00 2001
+From: "Juan J. Sanchez" <jjsanchez@igalia.com>
+Date: Fri, 25 Dec 2026 05:31:10 +0100
+Subject: [PATCH] Give a page time to ask before WebPageProxy::tryClose()
+ closes it
+
+Need the bug URL (OOPS!).
+
+Reviewed by NOBODY (OOPS!).
+
+WebPageProxy::tryClose() closes the page when its beforeunload handlers have not
+answered in 50 ms. A page that runs scripts or loads often takes longer, above
+all on a phone, and was then closed without asking the user, who lost what they
+had typed. The limit was 500 ms at first, in 218171@main. Use that again in GTK
+and WPE, where webkit_web_view_try_close() depends on it.
+
+The time also started again once the user answered the question of the page, to
+close a page that hangs then. It did so when the user chose to stay too, so a
+page whose reply came late was closed although the user kept it. Start it again
+only if the user leaves the page.
+
+A running timer also told that a page was being asked. An application that asked
+again as soon as the user stayed started the timer before the reply to the first
+request, which then stopped it and ended the second request, whose own reply was
+dropped. The application never heard, and could not close the page. Give each
+request an identifier instead, take a reply only for the pending one, and do not
+ask again while one is pending, since the user may be answering its question.
+
+Nothing ended a request when another page took the place of the one that was
+asked, in another web process. The timer, or the user who left the old page,
+then closed the new one. End the request when the page is reset.
+
+* Source/WebKit/UIProcess/WebPageProxy.cpp:
+(WebKit::WebPageProxy::tryClose):
+(WebKit::WebPageProxy::tryCloseTimedOut):
+(WebKit::WebPageProxy::resetState):
+(WebKit::WebPageProxy::runBeforeUnloadConfirmPanel):
+* Source/WebKit/UIProcess/WebPageProxyInternals.h:
+---
+ Source/WebKit/UIProcess/WebPageProxy.cpp      | 40 +++++++++++++++----
+ .../WebKit/UIProcess/WebPageProxyInternals.h  |  6 +++
+ 2 files changed, 38 insertions(+), 8 deletions(-)
+
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index 8e697c07f57..9e2237490c0 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -578,7 +578,12 @@ using namespace WebCore;
+ 
+ static constexpr Seconds resetRecentCrashCountDelay = 30_s;
+ static constexpr unsigned maximumWebProcessRelaunchAttempts = 1;
++#if PLATFORM(GTK) || PLATFORM(WPE)
++// Long enough for a busy page to ask, as pages often are on slow devices, before the user loses what they typed.
++static constexpr Seconds tryCloseTimeoutDelay = 500_ms;
++#else
+ static constexpr Seconds tryCloseTimeoutDelay = 50_ms;
++#endif
+ 
+ static RefPtr<API::Navigation> navigationForClient(API::Navigation* navigation)
+ {
+@@ -2342,16 +2347,23 @@ bool WebPageProxy::tryClose()
+     if (m_legacyMainFrameProcess->isSuddenTerminationEnabled())
+         return true;
+ 
++    // The page is still being asked, and may be asking the user.
++    if (internals().pendingTryClose)
++        return false;
++
++    auto identifier = TryCloseIdentifier::generate();
++    internals().pendingTryClose = identifier;
+     internals().tryCloseTimeoutTimer.startOneShot(tryCloseTimeoutDelay);
+-    sendWithAsyncReply(Messages::WebPage::TryClose(), [weakThis = WeakPtr { *this }](bool shouldClose) {
++    sendWithAsyncReply(Messages::WebPage::TryClose(), [weakThis = WeakPtr { *this }, identifier](bool shouldClose) {
+         RefPtr protectedThis = weakThis.get();
+         if (!protectedThis)
+             return;
+ 
+-        // If we timed out, don't ask the client to close again.
+-        if (!protectedThis->internals().tryCloseTimeoutTimer.isActive())
++        // This reply is late: the request timed out, or the user stayed and the page may have been asked again since.
++        if (protectedThis->internals().pendingTryClose != identifier)
+             return;
+ 
++        protectedThis->internals().pendingTryClose = std::nullopt;
+         protectedThis->internals().tryCloseTimeoutTimer.stop();
+         if (shouldClose)
+             protectedThis->askClientToClose();
+@@ -2362,6 +2374,7 @@ bool WebPageProxy::tryClose()
+ void WebPageProxy::tryCloseTimedOut()
+ {
+     WEBPAGEPROXY_RELEASE_LOG_ERROR(Process, "tryCloseTimedOut: Timed out waiting for the process to respond to the WebPage::TryClose IPC, closing the page now");
++    internals().pendingTryClose = std::nullopt;
+     askClientToClose();
+ }
+ 
+@@ -15178,13 +15191,20 @@ void WebPageProxy::runBeforeUnloadConfirmPanel(IPC::Connection& connection, Fram
+ 
+     // Since runBeforeUnloadConfirmPanel() can spin a nested run loop we need to turn off the responsiveness timer and the tryClose timer.
+     webProcess->stopResponsivenessTimer();
+-    bool shouldResumeTimerAfterPrompt = internals().tryCloseTimeoutTimer.isActive();
+     internals().tryCloseTimeoutTimer.stop();
+     m_uiClient->runBeforeUnloadConfirmPanel(*this, WTF::move(message), frame.get(), WTF::move(frameInfo),
+-        [weakThis = WeakPtr { *this }, completionHandler = WTF::move(reply), shouldResumeTimerAfterPrompt](bool shouldClose) mutable {
+-            RefPtr protectedThis = weakThis.get();
+-            if (protectedThis && shouldResumeTimerAfterPrompt)
+-                protectedThis->internals().tryCloseTimeoutTimer.startOneShot(tryCloseTimeoutDelay);
++        [weakThis = WeakPtr { *this }, completionHandler = WTF::move(reply)](bool shouldClose) mutable {
++            // The prompt may also be for a navigation, when nothing tries to close the page.
++            if (RefPtr protectedThis = weakThis.get(); protectedThis && protectedThis->internals().pendingTryClose) {
++                // A page that stays must not be closed if its reply is late. The timer runs if the page was asked to
++                // close while this prompt was open.
++                if (shouldClose)
++                    protectedThis->internals().tryCloseTimeoutTimer.startOneShot(tryCloseTimeoutDelay);
++                else {
++                    protectedThis->internals().pendingTryClose = std::nullopt;
++                    protectedThis->internals().tryCloseTimeoutTimer.stop();
++                }
++            }
+             completionHandler(shouldClose);
+     });
+ }
+@@ -18369,6 +18389,10 @@ void WebPageProxy::resetState(ResetStateReason resetStateReason)
+ 
+     m_recentlyRequestedDOMPasteOrigins = { };
+ 
++    // The page that was asked to close is gone. Neither its reply nor the end of the wait for it may close another one.
++    internals().pendingTryClose = std::nullopt;
++    internals().tryCloseTimeoutTimer.stop();
++
+     if (m_drawingArea) {
+ #if PLATFORM(COCOA)
+         if (resetStateReason == ResetStateReason::NavigationSwap) {
+diff --git a/Source/WebKit/UIProcess/WebPageProxyInternals.h b/Source/WebKit/UIProcess/WebPageProxyInternals.h
+index f1ba9be07c1..58e4bab81a9 100644
+--- a/Source/WebKit/UIProcess/WebPageProxyInternals.h
++++ b/Source/WebKit/UIProcess/WebPageProxyInternals.h
+@@ -78,6 +78,7 @@
+ #include <wtf/HashSet.h>
+ #include <wtf/Markable.h>
+ #include <wtf/MonotonicObjectIdentifier.h>
++#include <wtf/ObjectIdentifier.h>
+ #include <wtf/UUID.h>
+ 
+ #if ENABLE(APPLE_PAY)
+@@ -146,6 +147,9 @@
+ 
+ namespace WebKit {
+ 
++enum class TryCloseIdentifierType { };
++using TryCloseIdentifier = ObjectIdentifier<TryCloseIdentifierType>;
++
+ struct PrivateClickMeasurementAndMetadata {
+     WebCore::PrivateClickMeasurement pcm;
+     String sourceDescription;
+@@ -374,6 +378,8 @@ public:
+     std::optional<WebCore::FloatBoxExtent> pendingObscuredContentInsets;
+ #endif
+     RunLoop::Timer tryCloseTimeoutTimer;
++    // The last tryClose(), until the page replies, its time ends or the user stays on the page.
++    std::optional<TryCloseIdentifier> pendingTryClose;
+     WebCore::Color underPageBackgroundColorOverride;
+     WebCore::Color underlayColor;
+     RunLoop::Timer updateReportedMediaCaptureStateTimer;
+-- 
+2.53.0
+
